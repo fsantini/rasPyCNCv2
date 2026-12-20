@@ -1,0 +1,5 @@
+# Raspberry Pi OS Bookworm (glibc 2.36): PySide6 6.8+ wheels need glibc 2.39, use PySide6-Essentials<6.8
+PySide6-Essentials>=6.5
+pyserial>=3.4
+evdev>=1.4
+psutil>=5.0

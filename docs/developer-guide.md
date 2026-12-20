@@ -1,0 +1,176 @@
+# Developer guide
+
+This guide is for working on the code. For using the program, see the [user guide](user-guide.md).
+
+## Setup
+
+    cd rasPyCNCv2
+    python3 -m venv .venv
+    .venv/bin/pip install -r requirements.txt -r requirements-dev.txt
+
+The code must keep running on Raspberry Pi OS Bookworm, which has Python 3.11 and at most PySide6 6.7. So:
+
+- don't use Python syntax newer than 3.9;
+- don't use PySide6 APIs added after 6.5;
+- if you can, test with both an old and a recent PySide6, e.g. a second virtual environment with
+  `pip install "PySide6-Essentials==6.7.3"`.
+
+## Source layout
+
+| Path                     | Contents                                                                       |
+|--------------------------|--------------------------------------------------------------------------------|
+| `raspyCNC.py`            | Entry point and `MainWindow`: the screen switching, the connection, homing/unlock prompts, pause and resume. |
+| `pycnc_config.py`        | Configuration (see the [user guide](user-guide.md#configuration-reference)).    |
+| `gcode/GrblWriter.py`    | Everything that talks to Grbl: connection, commands, status, probing, Z compensation, check mode. |
+| `gcode/GCodeRunner.py`   | `QThread` that streams a job.                                                  |
+| `gcode/GCodeLoader.py`   | `QThread` that loads and analyzes a file (bounding box, time).                 |
+| `gcode/GCodeAnalyzer.py` | Tracks the modal state and position through G-code; estimates times.           |
+| `gcode/gcodeconv.py`     | Normalizes lines before sending (adds the modal G code to lines that are only coordinates). |
+| `gcode/JogHelper.py`     | Turns jog requests into Grbl commands: `JogHelper` (Grbl 0.9), `JogHelper1_1` (`$J=` jogging). |
+| `gcode/TaskWorker.py`    | The background thread for blocking Grbl operations.                            |
+| `JogWidget/`, `RunWidget/`, `pyFileList/` | The screens: Qt Designer files (`*.ui`), generated code (`*_ui.py`) and the widget classes. |
+| `Joggers/`               | Input devices for jogging: keyboard, joypad, ShuttleXpress.                   |
+| `pyJoy/JoyEvdev.py`      | evdev input: device readers, `InputHub`, joypad navigation for the file list and run screens. |
+| `emulator/`              | The Grbl emulator (see [emulator.md](emulator.md)).                            |
+| `tests/`                 | pytest suite.                                                                  |
+
+## Threading model
+
+The program has these threads:
+
+| Thread               | What runs there                                                                    |
+|----------------------|------------------------------------------------------------------------------------|
+| GUI (main) thread    | All widgets, all joypad/keyboard/Shuttle event processing, timers.                 |
+| `TaskWorker`         | One persistent worker for blocking Grbl operations: connecting, jogging, probing, homing, check mode, unlock. |
+| `GCodeRunner`        | Streams a job; exists only while a job runs.                                       |
+| `GCodeLoader`        | Reads and analyzes a file after loading.                                           |
+| `InputDeviceReader`  | One per input device: reads evdev events and forwards them to the GUI thread.      |
+
+Rules:
+
+1. **Nothing that waits for Grbl runs in the GUI thread.** That includes `do_command`, `wait_motion`, probing, homing
+   and `open`. Use the worker:
+
+   ```python
+   self.worker.submit(lambda: grbl.probe_z_offset(), on_done=self.probeDone, on_error=self.probeError)
+   ```
+
+   `on_done` and `on_error` are called in the GUI thread. With `drop_if_busy=True` the task is dropped if the worker
+   is busy (jog moves use this: a jog request that arrives while the machine is still moving is discarded).
+
+2. **The serial port is shared through `GrblWriter`'s locks.** A complete command/response exchange holds `_lock`
+   (re-entrant), so the worker and the runner can't take each other's `ok`. Real-time bytes (soft reset,
+   jog cancel) only take `_write_lock`, so the GUI thread can send them while another thread is waiting for an answer.
+   `emergency_stop()` is safe from any thread: it also aborts any thread waiting for a response.
+
+3. **Cross-thread signals go to methods of QObjects that live in the GUI thread.** Qt then queues the call into the
+   GUI thread. Don't connect a signal from another thread to a lambda or a plain function: it would run in the
+   sending thread.
+
+4. **The runner only communicates through flags and signals.** The GUI sets `pause()`, `resume()`, `stop()` and
+   `errorResponse(ignore)`; the runner emits `progress_event`, `pause_event`, `end_event`, `stop_event`,
+   `error_event` and `gcode_error`. The runner never touches widgets.
+
+5. **Input devices are owned by `InputHub`.** Each physical device is opened and grabbed once, for the whole session.
+   The screens don't open devices: they register a consumer and `activate()`/`release()` it. Only the active
+   consumer receives events, and activation order doesn't matter. `MainWindow` stops all input before each screen
+   switch and then starts the new screen's input. In the original version, each screen grabbed the device itself;
+   this is what caused the joypad to stop working after a job.
+
+## Grbl protocol notes
+
+Things the code relies on (and the emulator reproduces):
+
+- **Streaming.** A job is streamed with `do_command_nonblock` and `ack_received`. Grbl answers `ok` when a line is in
+  the planner, not when it has been executed. To wait until motion ends, `wait_motion()` sends `G4 P0`, whose `ok`
+  comes only when the planner is empty.
+- **Grbl 1.1 jogging.** In Jog state, Grbl 1.1 refuses normal G-code with `error:9`. After a jog, `wait_idle()` polls
+  the status until the state is no longer `Jog`. Only then is the next command sent.
+- **Jog cancel.** The 0x85 jog cancel byte exists only in Grbl 1.1. Grbl 0.9 puts it at the start of the next line,
+  which then fails. `JogHelper` (for 0.9) never sends it.
+- **Status reports.** 1.1 reports either `MPos` or `WPos`, plus `WCO` only in some reports. When the offset is
+  missing, `get_status()` reads it from `$#`.
+- **Check mode.** Leaving `$C` makes Grbl reset itself. `set_check_mode(False)` waits for the welcome message and then
+  restores the state.
+- **Resets.** A welcome message in the middle of a response means Grbl reset by itself; the writer restores the work
+  coordinates.
+- **Alarms.** An alarm locks Grbl until `$X` or `$H`.
+
+## Tests
+
+    .venv/bin/python -m pytest                       # everything, about 1 minute
+    .venv/bin/python -m pytest tests/test_ui.py      # one file
+    .venv/bin/python -m pytest -k job_end            # tests whose name contains "job_end"
+
+The tests run offscreen (`QT_QPA_PLATFORM=offscreen`). Message boxes are replaced by stubs that return a chosen
+answer. The real input devices are never opened (`InputHub.disableReaders = True`): joypad events are injected with
+`InputHub.injectEvent`. The emulator runs faster than real time (`time_scale`), so the tests are quick.
+
+| File                     | Covers                                                                        |
+|--------------------------|-------------------------------------------------------------------------------|
+| `test_gcode_analyzer.py` | Analyzer and converter: modal moves, units, G53, offsets, bounding box, time estimates, code suppression. |
+| `test_emulator.py`       | The emulator itself, so that it can be trusted by the other tests.           |
+| `test_grbl_writer.py`    | Connection, commands, status in both formats, probing, grid probing, Z compensation, check mode, jogging on 0.9/1.1, concurrent access from several threads, emergency stop. |
+| `test_runner.py`         | Job streaming, pause/resume, the `@pause` host command, stop, line errors with Ignore/Abort. |
+| `test_joystick.py`       | Joypad and Shuttle event decoding, axis normalization, consumer activation order. |
+| `test_ui.py`             | Whole program, driven by joypad events: startup, jogging, the joystick after a job end, pause/jog/resume, stop and reconnect, cancel during pause, file list, check mode, probing, error dialogs, homing at startup. |
+| `test_pty.py`            | The real path: pyserial over a pseudo terminal, unplug/reconnect, the headless emulator as a subprocess. |
+
+Most fixtures in `tests/conftest.py` are parametrized to run with both Grbl 1.1 and 0.9.
+
+When you fix a bug, first write a test that reproduces it with the emulator. If the emulator can't reproduce it,
+extend the emulator (`emulator/grbl_core.py`) to behave like the real Grbl, and add a test for that to
+`test_emulator.py`.
+
+Timing-dependent bugs may only appear sometimes. Run the suspicious tests several times:
+
+    for i in $(seq 10); do .venv/bin/python -m pytest -q tests/test_ui.py || break; done
+
+## User interface files
+
+The screens are designed in Qt Designer (`pyside6-designer`). Edit the `.ui` file, then regenerate the Python code;
+don't edit `*_ui.py` by hand.
+
+    ./rebuild_ui.sh          # 480x320 layouts (*.ui), the default
+    ./rebuild_ui_expand.sh   # resizable layouts (*_expand.ui)
+
+Both scripts write the same `*_ui.py` files and use `pyside6-uic` from the `PATH`, or `UIC=.venv/bin/pyside6-uic`.
+The two variants use the same widget names, so a change usually has to be made in both `.ui` files.
+
+The icons are set in the widget classes (`paths.imagePath(...)`), not in the `.ui` files, so the program works from
+any directory.
+
+## Writing a jogger
+
+A jogger is an input device for the jog screen. Derive from `Joggers/AbstractJogger.py`; its header comment
+documents the signals:
+
+- **`relative_move_event(xyz, feed)`**: move by exactly `xyz` mm (a keypad step). With `feed=None`, a rapid move is
+  executed.
+- **`continuous_move_event(xyz, feed)`**: "keep moving in this direction". Send it every `BTN_REPEAT` ms while the
+  control is held, and send `(0, 0, 0)` when it's released. With Grbl 1.1 this is a smooth `$J` jog that stops
+  immediately when the control is released.
+- **`absolute_move_event(xyz, feed)`**: move to work coordinates `xyz`.
+- **`home_update_event(xyz)`**: set the current work position; `None` leaves an axis unchanged (`(None, None, 0)` sets Z
+  zero).
+- **`exit_event(ok)`**: the Run/Load buttons.
+
+All coordinates are in mm. Signals must be emitted from the GUI thread.
+
+- `install(widget)` is called once with the jog widget (e.g. to install a Qt event filter).
+- `start()` and `stop()` are called when the jog screen is shown or hidden.
+
+For an evdev device, use the `JoyEvdev` mixin (see `JoyJogThread` and `ShuttleJogger`). It connects the jogger to
+the device's `InputHub`.
+
+Install the jogger in `JogWidget.__init__` (next to the existing ones) with `self.installJogger(jogger)`, and add a
+`JOG_..._ENABLED` setting.
+
+## Debugging tips
+
+- `SERIAL_DEBUG = True` in `pycnc_config.py` prints the serial traffic to the terminal. The emulator's console
+  shows the same traffic from the other side.
+- `python3 raspyCNC.py -d` runs the whole program with no hardware at all.
+- Run the emulator with a high speed and the **Faults and controls** buttons to reproduce error paths. See
+  [emulator.md](emulator.md).
+- To see which input device names and codes a joypad sends: `evtest`.

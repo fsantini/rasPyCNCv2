@@ -1,0 +1,255 @@
+# The Grbl emulator (G-code simulator)
+
+`emulator/` contains a simulated Grbl board. To rasPyCNC it looks like a real machine on a serial port, so you can
+test the whole program — connecting, jogging, loading, checking, running, pausing, probing and error handling —
+without a CNC machine, an Arduino or even a Raspberry Pi.
+
+It emulates the serial protocol, not the electronics. The emulator:
+
+- answers every line with `ok` or `error`, keeps the planner buffer and sends `ALARM` messages, like Grbl does;
+- implements the real time commands (`?` status, `!` feed hold, `~` cycle start, Ctrl-X soft reset, 0x85 jog
+  cancel);
+- sends status reports in the Grbl 1.1 format (`<Idle|MPos:...|FS:...|WCO:...>`) or in the 0.9 format
+  (`<Idle,MPos:...,WPos:...>`);
+- supports `$$`, `$x=value`, `$#`, `$G`, `$I`, `$X`, `$H`, `$C` (check mode) and `$J=` (jogging, Grbl 1.1 only);
+- executes `G0`, `G1`, `G2`/`G3` (also with `R`), `G4`, `G10 L2/L20`, `G20`/`G21`, `G28`/`G30`, `G38.x`
+  probing, `G53`, `G54`–`G59`, `G90`/`G91`, `G92` and the M codes Grbl knows;
+- rejects unsupported codes with the same error numbers as Grbl;
+- moves the simulated machine at the programmed feed rate, so moves take time, and the state goes
+  `Idle → Run/Jog → Idle` as on a real machine.
+
+The emulator has three parts:
+
+| File                            | What it is                                                                       |
+|---------------------------------|----------------------------------------------------------------------------------|
+| `emulator/grbl_core.py`         | The Grbl simulation itself (no GUI). Also used directly by the automated tests and by `raspyCNC.py -d`. |
+| `emulator/pty_link.py`          | Connects the simulation to a Linux pseudo terminal, i.e. a virtual serial port. |
+| `emulator/grbl_emulator_gui.py` | The program you start: the window described below, or a headless server.        |
+
+## Quick start
+
+Open two terminals in the repository folder.
+
+Terminal 1 — start the emulator:
+
+    python3 emulator/grbl_emulator_gui.py
+
+The emulator creates a virtual serial port and the link `/tmp/ttyGRBL` that points to it.
+
+Terminal 2 — start rasPyCNC on that port:
+
+    python3 raspyCNC.py -p /tmp/ttyGRBL
+
+rasPyCNC connects as it would to a real board and shows the jog screen. Then, for example:
+
+1. Jog with the joypad, the keyboard (numeric keys) or a ShuttleXpress. The green lines in the emulator's tool path
+   view show the jog moves.
+2. Press **Load**, open the `emulator/` folder and select `sample.nc`. The bounding box and estimated time
+   appear in rasPyCNC. (`sample.nc` ends with the `(raspycnc checked)` marker, so the check mode step is skipped. To
+   see a check, copy the file and delete that last line. rasPyCNC then offers to run it in check mode, the emulator's
+   state shows `Check`, and no lines are drawn.)
+3. Press **Run**. The tool path appears in the emulator while the progress bar advances in rasPyCNC.
+
+At the default speed (1x) the jobs run in real time. Select a faster speed in the emulator window to save time (see
+[Settings](#settings)).
+
+The emulator and rasPyCNC don't have to run on the same computer. On a Raspberry Pi you can run the emulator headless
+(see [Headless mode](#headless-mode)) and rasPyCNC on the touchscreen. You can also run both on a PC and test the
+whole program there.
+
+## Command line options
+
+    python3 emulator/grbl_emulator_gui.py [--link PATH] [--grbl {1.1,0.9}] [--homing] [--speed N]
+                                          [--probe-z Z] [--headless [-v]]
+
+| Option         | Default        | Meaning                                                                       |
+|----------------|----------------|-------------------------------------------------------------------------------|
+| `--link PATH`  | `/tmp/ttyGRBL` | Symbolic link created to the virtual serial port. Pass this path to `raspyCNC.py -p`. |
+| `--grbl`       | `1.1`          | Emulated Grbl version. With `0.9` rasPyCNC uses its Grbl 0.9 code paths (G-code jogging, 0.9 status format). |
+| `--homing`     | off            | Enables homing (`$22=1`). The board starts in alarm state and rasPyCNC asks to run the homing cycle. |
+| `--speed N`    | `1`            | Simulation speed factor: with `10`, a move that takes 10 s on a real machine takes 1 s. |
+| `--probe-z Z`  | `-10`          | Machine Z of the probe surface (see [Probe surface](#probe-surface)).         |
+| `--headless`   | off            | No window: the emulator runs until Ctrl-C or SIGTERM.                         |
+| `-v`           | off            | In headless mode, print the serial traffic to the terminal.                   |
+
+The emulated machine always starts at machine position X0 Y0 Z0, with all work offsets at zero, like a Grbl board
+just switched on.
+
+## The window
+
+The window has the tool path view on the left, the control panels on the right and the serial console at the bottom.
+
+![Emulator window after running sample.nc](images/emulator.png)
+
+### Tool path view
+
+A top view (X/Y plane) of everything the machine did, in **machine coordinates**, with a 10 mm grid. The view zooms
+out automatically to fit the tool path. The lines are colored by type of move:
+
+| Line            | Meaning                                                           |
+|-----------------|-------------------------------------------------------------------|
+| gray, dashed    | rapid moves (`G0`)                                                |
+| blue            | feed moves (`G1`/`G2`/`G3`) with the tool above work Z0 (cutting air) |
+| red             | feed moves with the tool below work Z0 (cutting the material)      |
+| green           | jog moves (joypad, keyboard, Shuttle)                              |
+| purple, thick   | probe moves                                                        |
+
+The cross marked **W0** is the current work origin (where you set zero in rasPyCNC), and the circle is the current
+tool position.
+
+The colors are a quick check of the depth: if a job you expect to cut is drawn blue, the work Z0 is set too low (or
+the file never goes below Z0). Red lines where the tool should only move between cuts mean the tool travels inside the
+material.
+
+**Clear tool path** (in the Faults and controls panel) erases the drawing, for example before starting a new job.
+
+### Connection
+
+Shows the link and the pseudo terminal it points to, e.g. `/tmp/ttyGRBL -> /dev/pts/6`.
+
+**Unplug (simulate disconnect)** closes the virtual port, as if the USB cable was pulled out. rasPyCNC loses the
+connection and goes back to the splash screen, where it keeps trying to reconnect. **Plug in again** recreates the
+port. As on a real board powered by USB, the emulated Grbl restarts: positions and work offsets are lost.
+
+### Machine
+
+- **State**: the Grbl state, with a color: Idle (green), Run (blue), Jog (cyan), Hold (orange), Alarm (red), Home
+  (violet), Check (brown).
+- **MPos / WPos / WCO**: machine position, work position and work coordinate offset (WPos = MPos − WCO), in mm.
+  Compare WPos with the position shown by rasPyCNC.
+- The information line shows the Grbl version, the current feed rate, the spindle state (`M3`/`M4`/`M5`), the number
+  of blocks in the planner buffer (at most 15, as in Grbl) and the number of G-code lines executed.
+
+### Settings
+
+| Control                   | Applied     | Meaning                                                      |
+|---------------------------|-------------|--------------------------------------------------------------|
+| Grbl version              | power cycle | 1.1 or 0.9.                                                  |
+| Homing enabled ($22)      | power cycle | If checked, the board starts locked in alarm state until homing (`$H`) or unlock (`$X`). |
+| WCO in status (1.1)       | immediately | Grbl 1.1 only sends the work offset (`WCO:`) in some of its status reports. Uncheck this to test that rasPyCNC also works when the status reports never contain it (it then queries `$#`). |
+| Speed                     | immediately | 1x (real time) to 50x.                                       |
+| **Power cycle (apply)**   |             | Restarts the board with the selected version and homing settings, like switching it off and on. Positions, offsets and the planner are lost. |
+
+At 50x, moves are very fast, and some things you would see on the screen at real speed (the progress bar, the jog
+position updates) happen in a flash. Use 1x–5x to test the interactive parts, and 10x–50x to run long jobs.
+
+You can also change the Grbl settings from the host, e.g. `$110=3000`. The default settings are those of a
+typical small machine: max rate 5000 mm/min for X/Y and 1000 mm/min for Z (`$110`–`$112`). rasPyCNC reads them when it
+connects. Changed settings are kept until the emulator is closed.
+
+### Probe surface
+
+The emulator simulates a conductive surface for probing (Z probe, Grid probe, and any `G38.2` in a file). The surface
+is a plane, in machine coordinates:
+
+    Z_surface(X, Y) = Z at X0 Y0 + Slope X · X + Slope Y · Y
+
+A probe move stops where it touches the plane, as with a real touch probe. If the move ends without touching, Grbl
+answers with a probe failure alarm (`ALARM:5` in Grbl 1.1, `ALARM: Probe fail` in 0.9). The fields are applied immediately.
+
+The machine starts at Z0 and the default surface is at Z −10. A Z probe therefore moves 10 mm down. This is within
+the default `PROBING_DISTANCE` of 20 mm in `pycnc_config.py`, so the probe succeeds.
+
+**Testing the grid probe.** Set a slope, for example Slope X = 0.02 (the surface rises 0.2 mm every 10 mm along X).
+In rasPyCNC:
+
+1. load a file and set the work zero above the surface;
+2. press **Grid Probe** and watch the purple probe moves in the emulator;
+3. run the job.
+
+With Z compensation active, the red lines are the cuts below work Z0. Check the WPos/MPos Z in the Machine panel at
+different X positions: the machine Z follows the slope, so the cutting depth stays constant. Set a large Z (e.g. Z at
+X0 Y0 = −100) to test what happens when the probe never touches.
+
+### Faults and controls
+
+These buttons create the situations that are hard to reproduce on a real machine:
+
+| Button                | What the emulator does                                                       |
+|-----------------------|------------------------------------------------------------------------------|
+| **Error on next line** | The next G-code line is answered with `error:N` (N = the number next to the button; default 20, "unsupported command"). In Grbl 0.9 format, the matching text message is sent. Use it during a job to test the error dialog, its Ignore/Abort choices, and that the line shown is the one that failed. |
+| **Hard limit alarm**  | Like hitting a limit switch: motion stops immediately, the planner is cleared, `ALARM:1` is sent and the machine is locked until `$X`. |
+| **Spontaneous reset** | Grbl resets as if the reset pin was triggered or the board browned out: motion stops, the welcome message is sent again, and the work offsets are lost. rasPyCNC detects the welcome message and restores the work position. |
+| **Feed hold**         | The real time `!` command, as if a feed hold button was pressed on the machine: the state goes to Hold and motion pauses. |
+| **Cycle start**       | The real time `~` command: resumes after a feed hold.                        |
+| **Clear tool path**   | Clears the tool path view (the machine is not affected).                     |
+
+### Serial console
+
+Shows the serial traffic. `<-` lines were received from rasPyCNC, `->` lines were sent by the emulated Grbl. rasPyCNC
+asks for the status several times per second. These queries (`?`) and the answers (`<...>`) are hidden unless you
+check **show status reports**. **Clear** empties the console.
+
+The console is the quickest way to see what rasPyCNC actually sends, e.g. how a jog is translated, or how Z
+compensation rewrites the lines of a job.
+
+## Headless mode
+
+    python3 emulator/grbl_emulator_gui.py --headless -v --link /tmp/ttyGRBL
+
+The same emulator without a window (no display needed). It prints the serial traffic with `-v`. Use it:
+
+- on the Raspberry Pi, to test rasPyCNC on the real touchscreen and joypad without a machine;
+- over ssh;
+- in scripts.
+
+Stop it with Ctrl-C.
+
+## Without a separate emulator: `raspyCNC.py -d`
+
+    python3 raspyCNC.py -d                    # Grbl 1.1
+    python3 raspyCNC.py -d --dummy-version 0.9
+
+rasPyCNC runs the same emulator internally (at real time speed, without a window and without a serial port). This is
+the quickest way to try the user interface. You can't watch the tool path or inject faults in this mode.
+
+## Using the emulator with other programs
+
+The virtual port behaves like a serial port, so other G-code senders that accept a port path (e.g. `/tmp/ttyGRBL`) can
+connect to it too. The baud rate is ignored.
+
+A program that insists on the port name pattern `/dev/ttyACM*` or `/dev/ttyUSB*` can't find the emulator. rasPyCNC
+itself accepts any path with `-p`, or with `SERIAL_PATTERN` in `pycnc_config.py`.
+
+## Limitations
+
+The emulator is meant to test a sender, not to predict how a machine moves:
+
+- **Motion**: moves run at constant speed, without acceleration. Arcs are drawn as short segments. Times are
+  therefore shorter than on a real machine.
+- **Limits**: there are no soft limits and no real limit switches. Only the **Hard limit alarm** button raises a limit
+  alarm, and the machine can travel anywhere.
+- **Spindle and coolant**: these are only states (shown in the information line).
+- **Homing**: `$H` moves nowhere. After a short delay the machine is at machine zero. Without `$22=1`, `$H` is
+  refused with error 5, as in Grbl.
+- **Protocol coverage**: the protocol details that matter for rasPyCNC are emulated: line buffer, planner, the timing
+  of `ok`, alarm lock, check mode reset, and jog cancel on 1.1 only. Parameters, sleep mode, startup blocks (`$N`) and
+  overrides are accepted but have no effect.
+
+## Using the emulator in tests
+
+`grbl_core.GrblEmulator` has no Qt dependency and can be driven directly from Python:
+
+```python
+from emulator.grbl_core import GrblEmulator, EmulatorTransport
+from gcode.GrblWriter import GrblWriter
+
+emulator = GrblEmulator(version='1.1', time_scale=50,
+                        probe_surface=lambda x, y: -8 + 0.02 * x)   # optional
+emulator.start()                                                     # simulation thread
+writer = GrblWriter("emulator:test", lambda path: EmulatorTransport(emulator))
+writer.open()
+writer.do_command("G0 X10 Y5")
+writer.wait_motion()
+print(emulator.snapshot()['mpos'])
+writer.close(); emulator.stop()
+```
+
+Useful methods for tests:
+
+- `snapshot()`: state, positions, planner and spindle;
+- `inject_error(code)`, `trigger_alarm(code)`, `soft_reset()`, `power_cycle()`, `feed_hold()`, `cycle_start()`;
+- `toolpath_segments(since)`: everything the machine did, as segments;
+- `line_listeners`: a list of callbacks `f(direction, line)` that see every line sent and received.
+
+See `tests/conftest.py` for the fixtures and `tests/test_pty.py` for a test of the real pseudo terminal.

@@ -1,0 +1,460 @@
+#!/usr/bin/env python3
+# rasPyCNCController - Grbl emulator
+#
+# This file is part of rasPyCNCController.
+#
+# rasPyCNCController is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# rasPyCNCController is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with rasPyCNCController.  If not, see <http://www.gnu.org/licenses/>.
+
+"""
+Graphical Grbl emulator. It creates a pseudo terminal (by default linked to /tmp/ttyGRBL) that behaves like a Grbl
+board, and shows the machine state, the tool path and the serial traffic.
+
+    python3 emulator/grbl_emulator_gui.py [--link /tmp/ttyGRBL] [--grbl 1.1|0.9] [--homing] [--speed 5]
+    python3 raspyCNC.py -p /tmp/ttyGRBL
+
+With --headless, no window is opened (useful for automated tests or to run it on another machine via ssh).
+"""
+
+import argparse
+import collections
+import os
+import signal
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from PySide6.QtCore import QPointF, Qt, QTimer  # noqa: E402
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap  # noqa: E402
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGridLayout,  # noqa: E402
+                               QGroupBox, QHBoxLayout, QLabel, QMainWindow, QPlainTextEdit, QPushButton,
+                               QSpinBox, QSplitter, QVBoxLayout, QWidget)  # noqa: E402
+
+from emulator.grbl_core import GrblEmulator  # noqa: E402
+from emulator.pty_link import PtyLink  # noqa: E402
+
+SPEEDS = [1, 2, 5, 10, 20, 50]
+
+
+def makeEmulator(args):
+    emulator = GrblEmulator(version=args.grbl, homing=args.homing, time_scale=args.speed)
+    surface = {'z': args.probe_z, 'sx': 0.0, 'sy': 0.0}
+    emulator.probe_surface = lambda x, y: surface['z'] + surface['sx'] * x + surface['sy'] * y
+    return emulator, surface
+
+
+def runHeadless(args):
+    emulator, _ = makeEmulator(args)
+    emulator.line_listeners.append(lambda d, l: print("%s %s" % ('<-' if d == 'rx' else '->', l)) if args.verbose else None)
+    link = PtyLink(emulator, args.link)
+    link.open()
+    emulator.start()
+    print("Grbl %s emulator listening on %s (-> %s)" % (args.grbl, link.path, link.slaveName), flush=True)
+    stop = []
+    signal.signal(signal.SIGTERM, lambda *a: stop.append(1))
+    try:
+        while not stop:
+            time.sleep(0.2)
+    except KeyboardInterrupt:
+        pass
+    link.close()
+    emulator.stop()
+
+
+STATE_COLORS = {'Idle': '#2e7d32', 'Run': '#1565c0', 'Jog': '#00838f', 'Hold': '#ef6c00', 'Alarm': '#c62828',
+                'Home': '#6a1b9a', 'Check': '#5d4037'}
+
+class ToolpathView(QWidget):
+    """Top (XY) view of the tool path in machine coordinates, drawn incrementally on a pixmap"""
+
+    MARGIN = 20
+
+    def __init__(self, emulator, parent=None):
+        QWidget.__init__(self, parent)
+        self.emulator = emulator
+        self.setMinimumSize(400, 300)
+        self.segments = []
+        self.index = 0
+        self.epoch = None
+        self.bounds = None  # xmin, xmax, ymin, ymax
+        self.pixmap = None
+        self.snapshot = emulator.snapshot()
+
+    def refresh(self):
+        new, self.index, epoch = self.emulator.toolpath_segments(self.index)
+        self.snapshot = self.emulator.snapshot()
+        if epoch != self.epoch:
+            self.epoch = epoch
+            self.segments = []
+            self.bounds = None
+            self.index = 0
+            new, self.index, _ = self.emulator.toolpath_segments(0)
+        if new:
+            self.segments.extend(new)
+            if self._updateBounds(new) or self.pixmap is None:
+                self._redraw()
+            else:
+                self._draw(new)
+        self.update()
+
+    def _updateBounds(self, segments):
+        pos = self.snapshot['mpos']
+        xs = [s[0] for s in segments] + [s[3] for s in segments] + [pos[0]]
+        ys = [s[1] for s in segments] + [s[4] for s in segments] + [pos[1]]
+        b = (min(xs), max(xs), min(ys), max(ys))
+        if self.bounds is not None and b[0] >= self.bounds[0] and b[1] <= self.bounds[1] and \
+                b[2] >= self.bounds[2] and b[3] <= self.bounds[3]:
+            return False
+        old = self.bounds or (0, 10, 0, 10)
+        xmin, xmax, ymin, ymax = min(old[0], b[0]), max(old[1], b[1]), min(old[2], b[2]), max(old[3], b[3])
+        padx = max(5.0, (xmax - xmin) * 0.15)
+        pady = max(5.0, (ymax - ymin) * 0.15)
+        self.bounds = (xmin - padx, xmax + padx, ymin - pady, ymax + pady)
+        return True
+
+    def _transform(self):
+        b = self.bounds or (-10, 10, -10, 10)
+        w = max(1, self.width() - 2 * self.MARGIN)
+        h = max(1, self.height() - 2 * self.MARGIN)
+        scale = min(w / (b[1] - b[0]), h / (b[3] - b[2]))
+        cx = (b[0] + b[1]) / 2
+        cy = (b[2] + b[3]) / 2
+
+        def tr(x, y):
+            return QPointF(self.width() / 2 + (x - cx) * scale, self.height() / 2 - (y - cy) * scale)
+        return tr, scale
+
+    def resizeEvent(self, event):
+        self._redraw()
+
+    def _redraw(self):
+        self.pixmap = QPixmap(self.size())
+        self.pixmap.fill(QColor('white'))
+        self._drawGrid()
+        self._draw(self.segments)
+
+    def _drawGrid(self):
+        painter = QPainter(self.pixmap)
+        tr, scale = self._transform()
+        b = self.bounds or (-10, 10, -10, 10)
+        step = 10.0
+        while step * scale < 25:
+            step *= 5 if str(step)[0] == '1' else 2
+        painter.setPen(QPen(QColor('#eeeeee'), 1))
+        x = (b[0] // step) * step
+        while x <= b[1]:
+            painter.drawLine(tr(x, b[2]), tr(x, b[3]))
+            x += step
+        y = (b[2] // step) * step
+        while y <= b[3]:
+            painter.drawLine(tr(b[0], y), tr(b[1], y))
+            y += step
+        painter.setPen(QColor('#999999'))
+        painter.drawText(5, self.height() - 5, "grid: %g mm (machine coordinates)" % step)
+        painter.end()
+
+    def _draw(self, segments):
+        if self.pixmap is None:
+            return
+        painter = QPainter(self.pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        tr, _ = self._transform()
+        wcoZ = self.snapshot['wco'][2]
+        pens = {
+            'rapid': QPen(QColor('#bbbbbb'), 1, Qt.PenStyle.DashLine),
+            'cut': QPen(QColor('#d84315'), 1.5),
+            'air': QPen(QColor('#1e88e5'), 1),
+            'jog': QPen(QColor('#43a047'), 1.5),
+            'probe': QPen(QColor('#8e24aa'), 3),
+        }
+        for s in segments:
+            kind = s[6]
+            if kind == 0:
+                pen = pens['rapid']
+            elif kind in ('jog',):
+                pen = pens['jog']
+            elif kind == 'probe':
+                pen = pens['probe']
+            else:
+                pen = pens['cut'] if min(s[2], s[5]) < wcoZ - 1e-6 else pens['air']
+            painter.setPen(pen)
+            p0 = tr(s[0], s[1])
+            p1 = tr(s[3], s[4])
+            if p0 == p1:
+                painter.drawPoint(p0)
+            else:
+                painter.drawLine(p0, p1)
+        painter.end()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        if self.pixmap is not None:
+            painter.drawPixmap(0, 0, self.pixmap)
+        else:
+            painter.fillRect(self.rect(), QColor('white'))
+        tr, _ = self._transform()
+        snap = self.snapshot
+        # work origin
+        wco = snap['wco']
+        o = tr(wco[0], wco[1])
+        painter.setPen(QPen(QColor('#555555'), 1))
+        painter.drawLine(o + QPointF(-8, 0), o + QPointF(8, 0))
+        painter.drawLine(o + QPointF(0, -8), o + QPointF(0, 8))
+        painter.drawText(o + QPointF(4, -4), "W0")
+        # tool
+        p = tr(snap['mpos'][0], snap['mpos'][1])
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor('#c62828'), 2))
+        painter.drawEllipse(p, 6, 6)
+        painter.drawLine(p + QPointF(-10, 0), p + QPointF(10, 0))
+        painter.drawLine(p + QPointF(0, -10), p + QPointF(0, 10))
+        # legend
+        painter.setFont(QFont(painter.font().family(), 8))
+        y = 14
+        for text, color in (("rapid", '#bbbbbb'), ("feed above work Z0", '#1e88e5'),
+                            ("feed below work Z0", '#d84315'), ("jog", '#43a047'), ("probe", '#8e24aa')):
+            painter.setPen(QPen(QColor(color), 3))
+            painter.drawLine(QPointF(8, y - 4), QPointF(24, y - 4))
+            painter.setPen(QColor('#333333'))
+            painter.drawText(QPointF(30, y), text)
+            y += 14
+
+class EmulatorWindow(QMainWindow):
+    def __init__(self, args):
+        QMainWindow.__init__(self)
+        self.args = args
+        self.emulator, self.surface = makeEmulator(args)
+        self.log = collections.deque(maxlen=5000)
+        self.emulator.line_listeners.append(lambda d, l: self.log.append((d, l)))
+        self.link = PtyLink(self.emulator, args.link)
+        self.link.open()
+        self.emulator.start()
+        self.setWindowTitle("Grbl emulator - %s" % self.link.path)
+        self._buildUi()
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.refresh)
+        self.timer.start(50)
+
+    def _buildUi(self):
+        central = QWidget()
+        self.setCentralWidget(central)
+        splitter = QSplitter(Qt.Orientation.Vertical)
+        top = QWidget()
+        topLayout = QHBoxLayout(top)
+        topLayout.setContentsMargins(0, 0, 0, 0)
+        self.view = ToolpathView(self.emulator)
+        topLayout.addWidget(self.view, 1)
+
+        panel = QVBoxLayout()
+        topLayout.addLayout(panel)
+
+        box = QGroupBox("Connection")
+        form = QFormLayout(box)
+        self.portLabel = QLabel("%s -> %s" % (self.link.path, self.link.slaveName))
+        self.portLabel.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        form.addRow("Port:", self.portLabel)
+        self.connectButton = QPushButton("Unplug (simulate disconnect)")
+        self.connectButton.clicked.connect(self.toggleConnection)
+        form.addRow(self.connectButton)
+        panel.addWidget(box)
+
+        box = QGroupBox("Machine")
+        form = QFormLayout(box)
+        self.stateLabel = QLabel()
+        self.stateLabel.setStyleSheet("font-weight: bold; color: white; padding: 2px;")
+        self.mposLabel = QLabel()
+        self.wposLabel = QLabel()
+        self.wcoLabel = QLabel()
+        self.infoLabel = QLabel()
+        for name, w in (("State:", self.stateLabel), ("MPos:", self.mposLabel), ("WPos:", self.wposLabel),
+                        ("WCO:", self.wcoLabel), ("", self.infoLabel)):
+            form.addRow(name, w)
+        panel.addWidget(box)
+
+        box = QGroupBox("Settings")
+        grid = QGridLayout(box)
+        self.versionCombo = QComboBox()
+        self.versionCombo.addItems(["1.1", "0.9"])
+        self.versionCombo.setCurrentText(self.args.grbl)
+        self.homingCheck = QCheckBox("Homing enabled ($22)")
+        self.homingCheck.setChecked(self.args.homing)
+        self.wcoCheck = QCheckBox("WCO in status (1.1)")
+        self.wcoCheck.setChecked(True)
+        self.wcoCheck.toggled.connect(lambda v: setattr(self.emulator, 'report_wco', v))
+        self.speedCombo = QComboBox()
+        self.speedCombo.addItems(["%dx" % s for s in SPEEDS])
+        self.speedCombo.setCurrentText("%dx" % self.args.speed if self.args.speed in SPEEDS else "1x")
+        self.speedCombo.currentIndexChanged.connect(lambda i: setattr(self.emulator, 'time_scale', SPEEDS[i]))
+        powerButton = QPushButton("Power cycle (apply)")
+        powerButton.clicked.connect(self.powerCycle)
+        grid.addWidget(QLabel("Grbl version:"), 0, 0)
+        grid.addWidget(self.versionCombo, 0, 1)
+        grid.addWidget(self.homingCheck, 1, 0, 1, 2)
+        grid.addWidget(self.wcoCheck, 2, 0, 1, 2)
+        grid.addWidget(QLabel("Speed:"), 3, 0)
+        grid.addWidget(self.speedCombo, 3, 1)
+        grid.addWidget(powerButton, 4, 0, 1, 2)
+        panel.addWidget(box)
+
+        box = QGroupBox("Probe surface (machine coords)")
+        form = QFormLayout(box)
+        self.probeZ = QDoubleSpinBox()
+        self.probeZ.setRange(-500, 500)
+        self.probeZ.setValue(self.surface['z'])
+        self.slopeX = QDoubleSpinBox()
+        self.slopeY = QDoubleSpinBox()
+        for spin in (self.slopeX, self.slopeY):
+            spin.setRange(-1, 1)
+            spin.setDecimals(4)
+            spin.setSingleStep(0.001)
+        self.probeZ.valueChanged.connect(lambda v: self.surface.__setitem__('z', v))
+        self.slopeX.valueChanged.connect(lambda v: self.surface.__setitem__('sx', v))
+        self.slopeY.valueChanged.connect(lambda v: self.surface.__setitem__('sy', v))
+        form.addRow("Z at X0 Y0:", self.probeZ)
+        form.addRow("Slope X (mm/mm):", self.slopeX)
+        form.addRow("Slope Y (mm/mm):", self.slopeY)
+        panel.addWidget(box)
+
+        box = QGroupBox("Faults and controls")
+        grid = QGridLayout(box)
+        self.errorCode = QSpinBox()
+        self.errorCode.setRange(1, 99)
+        self.errorCode.setValue(20)
+        errorButton = QPushButton("Error on next line")
+        errorButton.clicked.connect(lambda: self.emulator.inject_error(self.errorCode.value()))
+        alarmButton = QPushButton("Hard limit alarm")
+        alarmButton.clicked.connect(lambda: self.emulator.trigger_alarm(1))
+        resetButton = QPushButton("Spontaneous reset")
+        resetButton.clicked.connect(self.emulator.soft_reset)
+        holdButton = QPushButton("Feed hold")
+        holdButton.clicked.connect(self.emulator.feed_hold)
+        startButton = QPushButton("Cycle start")
+        startButton.clicked.connect(self.emulator.cycle_start)
+        clearButton = QPushButton("Clear tool path")
+        clearButton.clicked.connect(self.emulator.clear_toolpath)
+        grid.addWidget(errorButton, 0, 0)
+        grid.addWidget(self.errorCode, 0, 1)
+        grid.addWidget(alarmButton, 1, 0)
+        grid.addWidget(resetButton, 1, 1)
+        grid.addWidget(holdButton, 2, 0)
+        grid.addWidget(startButton, 2, 1)
+        grid.addWidget(clearButton, 3, 0, 1, 2)
+        panel.addWidget(box)
+        panel.addStretch(1)
+
+        bottom = QWidget()
+        bottomLayout = QVBoxLayout(bottom)
+        bottomLayout.setContentsMargins(0, 0, 0, 0)
+        header = QHBoxLayout()
+        header.addWidget(QLabel("Serial traffic (<- received from the host, -> sent by Grbl)"))
+        header.addStretch(1)
+        self.showStatus = QCheckBox("show status reports")
+        header.addWidget(self.showStatus)
+        clearLog = QPushButton("Clear")
+        header.addWidget(clearLog)
+        bottomLayout.addLayout(header)
+        self.console = QPlainTextEdit()
+        self.console.setReadOnly(True)
+        self.console.setMaximumBlockCount(3000)
+        self.console.setFont(QFont("monospace", 9))
+        clearLog.clicked.connect(self.console.clear)
+        bottomLayout.addWidget(self.console)
+
+        splitter.addWidget(top)
+        splitter.addWidget(bottom)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 1)
+        layout = QVBoxLayout(central)
+        layout.addWidget(splitter)
+        self.resize(1100, 800)
+
+    def toggleConnection(self):
+        if self.link.connected:
+            self.link.close()
+            self.connectButton.setText("Plug in again")
+            self.portLabel.setText("%s (unplugged)" % (self.args.link or "-"))
+        else:
+            self.emulator.power_cycle()  # the board is powered by USB
+            self.link.open()
+            self.connectButton.setText("Unplug (simulate disconnect)")
+            self.portLabel.setText("%s -> %s" % (self.link.path, self.link.slaveName))
+
+    def powerCycle(self):
+        self.emulator.version = self.versionCombo.currentText()
+        self.emulator.settings[22] = 1 if self.homingCheck.isChecked() else 0
+        if self.emulator.version != '1.1':
+            self.emulator.settings[10] = 3
+        elif int(self.emulator.settings.get(10, 1)) == 3:
+            self.emulator.settings[10] = 1
+        self.emulator.power_cycle()
+
+    def refresh(self):
+        lines = []
+        while self.log:
+            direction, line = self.log.popleft()
+            if not self.showStatus.isChecked() and (line.startswith('<') or line == '?'):
+                continue
+            lines.append(("<- " if direction == 'rx' else "-> ") + line)
+        if lines:
+            self.console.appendPlainText('\n'.join(lines))
+        snap = self.emulator.snapshot()
+        state = snap['state'].split(':')[0]
+        self.stateLabel.setText(snap['state'] + (" (check mode)" if snap['checkMode'] and state != 'Check' else ""))
+        self.stateLabel.setStyleSheet("font-weight: bold; color: white; padding: 2px; background: %s;"
+                                      % STATE_COLORS.get(state, '#555555'))
+        fmt = lambda v: "X %.3f  Y %.3f  Z %.3f" % tuple(v)
+        self.mposLabel.setText(fmt(snap['mpos']))
+        self.wposLabel.setText(fmt(snap['wpos']))
+        self.wcoLabel.setText(fmt(snap['wco']))
+        self.infoLabel.setText("Grbl %s | feed %d | spindle %s | planner %d | lines %d"
+                               % (snap['version'], snap['feed'], snap['spindle'], snap['planner'], snap['lines']))
+        self.view.refresh()
+
+    def closeEvent(self, event):
+        self.timer.stop()
+        self.link.close()
+        self.emulator.stop()
+        event.accept()
+
+
+
+def runGui(args):
+    app = QApplication(sys.argv[:1])
+    window = EmulatorWindow(args)
+    window.show()
+    signal.signal(signal.SIGINT, lambda *a: window.close())
+    keepalive = QTimer()  # lets python handle Ctrl-C
+    keepalive.timeout.connect(lambda: None)
+    keepalive.start(200)
+    return app.exec()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Grbl emulator for testing rasPyCNC")
+    parser.add_argument("--link", default="/tmp/ttyGRBL", help="symbolic link to the pseudo terminal (default /tmp/ttyGRBL)")
+    parser.add_argument("--grbl", default="1.1", choices=["1.1", "0.9"], help="emulated Grbl version")
+    parser.add_argument("--homing", action="store_true", help="enable homing ($22=1): the machine starts locked")
+    parser.add_argument("--speed", type=float, default=1, help="simulation speed factor")
+    parser.add_argument("--probe-z", type=float, default=-10.0, help="machine Z of the probe surface")
+    parser.add_argument("--headless", action="store_true", help="no window")
+    parser.add_argument("-v", "--verbose", action="store_true", help="print the serial traffic (headless mode)")
+    args = parser.parse_args()
+    if args.headless:
+        runHeadless(args)
+        return 0
+    return runGui(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
