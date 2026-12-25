@@ -57,6 +57,7 @@ exactly this distance" (keyboard, Shuttle dial).
   retry, unlock or close.
 - Grid probing read the start position before the previous move had finished, so the stored heights depended
   on timing. The position display was also wrong after probing.
+- After a Z probe or a grid probe, the position was read while the last move was still running. The display showed the old position until the next jog.
 - Grbl 1.1: stopping a jog sent `G4 P0` while Grbl was still in Jog state, which Grbl answers with error 9.
 - Grbl 0.9: the jog-cancel byte (0x85) was sent too. Grbl 0.9 puts it at the start of the next command line, so
   that command fails.

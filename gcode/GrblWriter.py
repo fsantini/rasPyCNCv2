@@ -828,7 +828,7 @@ class GrblWriter(QObject):
                         return False
                     zCompensation.setZValue(pointIndex, touch[2])  # height relative to the first point
 
-                self.do_command("G0 Z%.4f" % safeZ)  # move to safe height
+                self.do_command("G0 Z%.4f" % safeZ, wait=True)  # move to safe height
                 self.zCompensation = zCompensation
                 return True
             finally:

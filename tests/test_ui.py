@@ -263,6 +263,29 @@ def test_probing(qtbot, app, emu, gcodefile, dialogs):
     assert joystick_jogs(qtbot, emu, app)
 
 
+def test_position_shown_after_probing(qtbot, app, emu, gcodefile):
+    """Grbl acknowledges the final move up when it starts: the position must be read when it is finished"""
+    emu.probe_surface = lambda x, y: -5.0
+    emu.time_scale = 1  # the move up takes 0.3 s
+    jog = app.jogWidget
+    oldFeed, pycnc_config.PROBING_FEED = pycnc_config.PROBING_FEED, 1000
+    try:
+        jog.ZProbeButton.click()
+        assert wait_until(lambda: not jog.busy, timeout=20, qtbot=qtbot)
+        assert jog.zPosTxt.text() == "5.0"
+        assert emu.snapshot()['wpos'][2] == pytest.approx(5.0)
+        emu.time_scale = 20
+        load(qtbot, app, gcodefile)
+        app.grblWriter.do_command("G0 Z15", wait=True)
+        emu.time_scale = 4
+        jog.GridProbeButton.click()
+        assert wait_until(lambda: not jog.busy, timeout=60, qtbot=qtbot)
+        assert float(jog.zPosTxt.text()) == pytest.approx(emu.snapshot()['wpos'][2], abs=0.06)
+        assert emu.snapshot()['state'] == 'Idle' and emu.snapshot()['wpos'][2] == pytest.approx(15.0)
+    finally:
+        pycnc_config.PROBING_FEED = oldFeed
+
+
 def test_grbl_error_dialog(qtbot, app, emu, dialogs):
     emu.inject_error(20)
     press(BTN[pycnc_config.BTN_HOME])  # absolute move -> error

@@ -157,7 +157,8 @@ class JogWidget(Ui_joyWidget, QWidget):
         def probe():
             currentZ = grbl.probe_z_offset()
             if currentZ is not None:
-                grbl.do_command("G0 Z%.4f" % -currentZ)  # go back to the starting height
+                # go back to the starting height. Wait for the end of the move before reading the position
+                grbl.do_command("G0 Z%.4f" % -currentZ, wait=True)
                 grbl.update_position()
             return currentZ
 
