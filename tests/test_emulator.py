@@ -140,7 +140,75 @@ def test_homing():
     assert h.cmd("G0 X1") == ["error:9"]
     assert h.cmd("$H") == ["ok"]
     assert emu.snapshot()['state'] == 'Idle'
+    assert emu.snapshot()['mpos'] == pytest.approx((-1, -1, -1))  # $27 away from the switches, as in Grbl
     emu.stop()
+
+
+def homing_emulator():
+    """No thread: the time advances only with tick()"""
+    emu = GrblEmulator(version='1.1', homing=True)
+    sent = []
+    emu.line_listeners.append(lambda d, l: sent.append(l) if d == 'tx' else None)
+    return emu, sent
+
+
+def test_homing_cycle_speed_and_order():
+    emu, sent = homing_emulator()
+    start = emu.snapshot()
+    assert start['mpos'] == (0, 0, 0)  # Grbl doesn't know the position
+    assert start['tool'] == (-120, -80, -5)
+    emu.receive(b"$H\n")
+    assert emu.snapshot()['state'] == 'Home'
+    emu.tick(0.3)  # Z first, at $25 = 500 mm/min
+    assert emu.snapshot()['tool'] == pytest.approx((-120, -80, -2.5))
+    emu.tick(0.3 + 0.25 + 0.12 + 0.25)  # Z switch, pause ($26), pull-off, pause
+    assert emu.snapshot()['tool'] == pytest.approx((-120, -80, -1))
+    emu.tick(1.2)  # slow approach at $24 = 25 mm/min
+    assert emu.snapshot()['tool'] == pytest.approx((-120, -80, -0.5))
+    emu.tick(1.2 + 0.25 + 0.12 + 0.25)
+    emu.tick(9.6)  # X and Y together; Y reaches its switch first
+    assert emu.snapshot()['tool'] == pytest.approx((-40, 0, -1))
+    # total: 0.6 s (Z) + 14.4 s (X) of search, and for both: 2 pull-offs, the slow approach and 4 pauses
+    total = 0.6 + 14.4 + 2 * (2 * 0.12 + 2.4 + 4 * 0.25)
+    elapsed = 0.3 + 0.92 + 1.2 + 1.82 + 9.6
+    emu.tick(total - elapsed - 0.01)
+    assert emu.snapshot()['state'] == 'Home' and "ok" not in sent
+    emu.tick(0.02)
+    snap = emu.snapshot()
+    assert snap['state'] == 'Idle' and sent[-1] == "ok"
+    assert snap['mpos'] == snap['tool'] == pytest.approx((-1, -1, -1))
+
+
+def test_homing_direction_setting():
+    emu, _ = homing_emulator()
+    emu.receive(b"$23=1\n$H\n")  # X switch at the negative end of the travel ($130 = 300)
+    emu.tick(100)
+    assert emu.snapshot()['mpos'] == pytest.approx((-299, -1, -1))
+
+
+def test_power_cycle_keeps_the_tool_in_place():
+    emu, _ = homing_emulator()
+    emu.receive(b"$H\n")
+    emu.tick(100)
+    emu.receive(b"G91 G0 X-30 Y-20\n")
+    emu.tick(10)
+    emu.power_cycle()
+    snap = emu.snapshot()
+    assert snap['mpos'] == (0, 0, 0) and snap['tool'] == pytest.approx((-31, -21, -1))
+    emu.receive(b"$H\n")
+    emu.tick(100)
+    assert emu.snapshot()['mpos'] == pytest.approx((-1, -1, -1))
+
+
+def test_reset_during_homing():
+    emu, sent = homing_emulator()
+    emu.receive(b"$H\n")
+    emu.tick(5)
+    emu.receive(b"\x18")
+    assert "ALARM:6" in sent and emu.snapshot()['state'] == 'Alarm'
+    tool = emu.snapshot()['tool']
+    emu.tick(5)
+    assert emu.snapshot()['tool'] == tool
 
 
 def test_wcs_and_parameters(host11):
@@ -152,3 +220,62 @@ def test_wcs_and_parameters(host11):
     assert h.cmd("$G")[0].startswith("[GC:G0 G54 G17 G21 G90 G94")
     h.send("?")
     assert h.line() == "<Idle|MPos:10.000,10.000,-5.000|FS:0,0|WCO:10.000,10.000,-5.000>"
+
+
+def test_emergency_stop():
+    emu, sent = homing_emulator()
+    emu.receive(b"$H\n")
+    emu.tick(100)
+    emu.receive(b"M3 S1000\nG91 G1 X-50 F600\n")
+    emu.tick(1)
+    emu.emergency_stop(True)
+    tool = emu.snapshot()['tool']
+    assert tool == pytest.approx((-11, -1, -1))
+    assert "ALARM:3" in sent
+    sent.clear()
+    emu.receive(b"$X\n$H\nG0 X0\n")
+    emu.tick(5)
+    assert sent == ["error:13", "error:13", "error:9"]  # locked while the button is pressed
+    snap = emu.snapshot()
+    assert snap['state'] == 'Alarm' and snap['spindle'] == 'M5' and snap['tool'] == tool
+    emu.emergency_stop(False)
+    assert emu.snapshot()['state'] == 'Alarm'  # releasing the button must not restart anything
+    emu.receive(b"$H\n")
+    emu.tick(100)
+    assert emu.snapshot()['state'] == 'Idle'
+
+
+def test_emergency_stop_survives_power_cycle_and_stops_homing():
+    emu, sent = homing_emulator()
+    emu.receive(b"$H\n")
+    emu.tick(3)
+    emu.emergency_stop(True)
+    assert "ALARM:6" in sent
+    emu.settings[22] = 0
+    emu.power_cycle()
+    assert emu.snapshot()['state'] == 'Alarm'
+
+
+def test_limit_switches():
+    emu, sent = homing_emulator()
+    emu.receive(b"$H\n")
+    emu.tick(100)
+    emu.receive(b"G91 G0 X10\nG0 X-20\n")  # disabled by default
+    emu.tick(10)
+    assert emu.snapshot()['state'] == 'Idle' and emu.snapshot()['tool'] == pytest.approx((-11, -1, -1))
+    emu.receive(b"$21=1\n")
+    emu.receive(b"G0 X22 Y-2\n")
+    emu.tick(10)
+    assert "ALARM:1" in sent and emu.snapshot()['state'] == 'Alarm'
+    assert emu.snapshot()['tool'] == pytest.approx((0, -2, -1))  # stopped at the switch
+    sent.clear()
+    emu.receive(b"$X\nG0 X-5\n")  # moving away is possible
+    emu.tick(10)
+    assert "ALARM:1" not in sent and emu.snapshot()['tool'] == pytest.approx((-5, -2, -1))
+    emu.receive(b"$J=G91 X-1000 F5000\n")  # the switch at the other end ($130 = 300)
+    emu.tick(100)
+    assert "ALARM:1" in sent and emu.snapshot()['tool'] == pytest.approx((-300, -2, -1))
+    sent.clear()
+    emu.receive(b"$H\n")  # the homing cycle doesn't trigger the alarm
+    emu.tick(100)
+    assert sent == ["ok"] and emu.snapshot()['mpos'] == pytest.approx((-1, -1, -1))

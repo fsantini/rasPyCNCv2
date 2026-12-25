@@ -18,11 +18,12 @@ It emulates the serial protocol, not the electronics. The emulator:
 - moves the simulated machine at the programmed feed rate, so moves take time, and the state goes
   `Idle → Run/Jog → Idle` as on a real machine.
 
-The emulator has three parts:
+The Grbl emulator has these parts:
 
 | File                            | What it is                                                                       |
 |---------------------------------|----------------------------------------------------------------------------------|
 | `emulator/grbl_core.py`         | The Grbl simulation itself (no GUI). Also used directly by the automated tests and by `raspyCNC.py -d`. |
+| `emulator/view3d.py`            | The 3D view of the window (optional, needs `requirements-emulator.txt`).       |
 | `emulator/pty_link.py`          | Connects the simulation to a Linux pseudo terminal, i.e. a virtual serial port. |
 | `emulator/grbl_emulator_gui.py` | The program you start: the window described below, or a headless server.        |
 
@@ -36,13 +37,23 @@ unplugs the joypad.
 
 | Option                                      | Meaning                                                          |
 |---------------------------------------------|------------------------------------------------------------------|
-| `--grbl`, `--homing`, `--speed`, `--probe-z` | Passed to the Grbl emulator, see [Command line options](#command-line-options). |
+| `--grbl`, `--no-homing`, `--speed`, `--probe-z` | Passed to the Grbl emulator, see [Command line options](#command-line-options). |
+| `--no-3d`                                   | Only the 2D top view in the Grbl emulator.                       |
 | `--headless`                                | Run the Grbl emulator without its window.                        |
 | `--no-joypad`                               | Don't create a virtual joypad. A real one is used, if connected. |
 | anything else                               | Passed to `raspyCNC.py`, e.g. `-f`.                              |
 
 Each simulation uses its own serial port link and joypad name, so it doesn't interfere with a separately started
 emulator or with a real joypad.
+
+## The 3D view
+
+The 3D view needs two more packages:
+
+    pip install -r requirements-emulator.txt
+
+Without them the emulator works in the same way, but shows only the 2D top view. If OpenGL doesn't work on your computer,
+use the option `--no-3d`.
 
 ## Quick start with separate programs
 
@@ -77,20 +88,21 @@ whole program there.
 
 ## Command line options
 
-    python3 emulator/grbl_emulator_gui.py [--link PATH] [--grbl {1.1,0.9}] [--homing] [--speed N]
-                                          [--probe-z Z] [--headless [-v]]
+    python3 emulator/grbl_emulator_gui.py [--link PATH] [--grbl {1.1,0.9}] [--no-homing] [--speed N]
+                                          [--probe-z Z] [--no-3d] [--headless [-v]]
 
 | Option         | Default        | Meaning                                                                       |
 |----------------|----------------|-------------------------------------------------------------------------------|
 | `--link PATH`  | `/tmp/ttyGRBL` | Symbolic link created to the virtual serial port. Pass this path to `raspyCNC.py -p`. |
 | `--grbl`       | `1.1`          | Emulated Grbl version. With `0.9` rasPyCNC uses its Grbl 0.9 code paths (G-code jogging, 0.9 status format). |
-| `--homing`     | off            | Enables homing (`$22=1`). The board starts in alarm state and rasPyCNC asks to run the homing cycle. |
+| `--no-homing`  | homing on      | Disables homing (`$22=0`). By default homing is enabled: the board starts in alarm state and rasPyCNC asks to run the homing cycle. |
 | `--speed N`    | `1`            | Simulation speed factor: with `10`, a move that takes 10 s on a real machine takes 1 s. |
 | `--probe-z Z`  | `-10`          | Machine Z of the probe surface (see [Probe surface](#probe-surface)).         |
+| `--no-3d`      | off            | Show only the 2D top view.                                                    |
 | `--headless`   | off            | No window: the emulator runs until Ctrl-C or SIGTERM.                         |
 | `-v`           | off            | In headless mode, print the serial traffic to the terminal.                   |
 
-The emulated machine always starts at machine position X0 Y0 Z0, with all work offsets at zero, like a Grbl board
+Grbl always starts with machine position X0 Y0 Z0 and all work offsets at zero, like a real board that was
 just switched on.
 
 ## The window
@@ -99,9 +111,23 @@ The window has the tool path view on the left, the control panels on the right a
 
 ![Emulator window after running sample.nc](images/emulator.png)
 
+### 3D view
+
+Shows the spindle, the tool path and the probe surface (the brown plane, with a 10 mm grid; it follows the settings in
+[Probe surface](#probe-surface)). The tip of the tool is the current position, and the tool turns while the spindle is on.
+The three short lines are the work origin: X red, Y green, Z blue.
+
+| Mouse                   | Action                                                                   |
+|-------------------------|--------------------------------------------------------------------------|
+| left button, drag       | rotate                                                                   |
+| right or middle button, drag | pan                                                                 |
+| wheel                   | zoom                                                                     |
+| double click            | back to the initial view, which follows the tool path automatically      |
+
 ### Tool path view
 
-A top view (X/Y plane) of everything the machine did, in **machine coordinates**, with a 10 mm grid. The view zooms
+A top view (X/Y plane) of everything the machine did, in **machine coordinates**, with a 10 mm grid. With the 3D view, it
+is in the lower left corner; drag the borders to resize it. Both views use the same colors. The view zooms
 out automatically to fit the tool path. The lines are colored by type of move:
 
 | Line            | Meaning                                                           |
@@ -111,6 +137,7 @@ out automatically to fit the tool path. The lines are colored by type of move:
 | red             | feed moves with the tool below work Z0 (cutting the material)      |
 | green           | jog moves (joypad, keyboard, Shuttle)                              |
 | purple, thick   | probe moves                                                        |
+| orange          | homing cycle                                                       |
 
 The cross marked **W0** is the current work origin (where you set zero in rasPyCNC), and the circle is the current
 tool position.
@@ -143,6 +170,7 @@ port. As on a real board powered by USB, the emulated Grbl restarts: positions a
 | Control                   | Applied     | Meaning                                                      |
 |---------------------------|-------------|--------------------------------------------------------------|
 | Grbl version              | power cycle | 1.1 or 0.9.                                                  |
+| Limit switches ($21)      | immediately | Hard limits, off by default as in Grbl. See [Limit switches](#limit-switches). |
 | Homing enabled ($22)      | power cycle | If checked, the board starts locked in alarm state until homing (`$H`) or unlock (`$X`). |
 | WCO in status (1.1)       | immediately | Grbl 1.1 only sends the work offset (`WCO:`) in some of its status reports. Uncheck this to test that rasPyCNC also works when the status reports never contain it (it then queries `$#`). |
 | Speed                     | immediately | 1x (real time) to 50x.                                       |
@@ -178,6 +206,49 @@ In rasPyCNC:
 With Z compensation active, the red lines are the cuts below work Z0. Check the WPos/MPos Z in the Machine panel at
 different X positions: the machine Z follows the slope, so the cutting depth stays constant. Set a large Z (e.g. Z at
 X0 Y0 = −100) to test what happens when the probe never touches.
+
+### Emergency stop
+
+The red button is the emergency stop button of the machine. It stays pressed until you click it again. When it is pressed:
+
+- all motion and the spindle stop immediately, and Grbl resets with `ALARM:3` (`ALARM:6` during homing);
+- the machine is locked: G-code gives `error:9`, and `$X` and `$H` give `error:13`, as with a button wired to Grbl's reset and
+  safety door inputs.
+
+Releasing the button doesn't restart anything: the machine must be homed or unlocked. In rasPyCNC, abort the job when
+the error is shown, release the button, then accept the reset and the homing cycle.
+
+If the button is still pressed when rasPyCNC tries to home, homing is refused and the jog screen is shown with the machine
+locked. The next jog shows the alarm error and offers a reset.
+
+### Homing
+
+With homing enabled, the limit switches are at machine position 0 (as usual for Grbl, at the positive end of X, Y and
+Z). At the start the tool is at X-120 Y-80 Z-5, but like a real board, Grbl doesn't know: it reports 0 and is locked.
+The views show the real position of the tool.
+
+`$H` runs the same cycle as Grbl, first for Z, then for X and Y together:
+
+1. search the switch at `$25` (500 mm/min);
+2. pull off by `$27` (1 mm);
+3. approach the switch again slowly, at `$24` (25 mm/min), to locate it precisely;
+4. pull off again.
+
+After each move there is a pause of `$26` (250 ms). X and Y each stop at their own switch. With the default settings, the
+first homing takes about 22 seconds at 1x. At the end the machine is at -1 (`-$27`) on each axis. `$23` moves switches to the
+negative end of the travel (`$130`-`$132`).
+
+After a power cycle the tool stays where it is, and Grbl forgets the position until the next homing. A reset during
+homing gives `ALARM:6`.
+
+### Limit switches
+
+With **Limit switches ($21)** checked, there are switches at both ends of each axis: at machine position 0 and at the end of
+the travel (`$130`-`$132`: X -300, Y -200, Z -80). A move that reaches one stops there with `ALARM:1`. After `$X` you can move
+away from the switch. Switches work with the real position of the tool, so use them with homing: with homing disabled the
+tool starts at 0, on the switches.
+
+If the box is not checked, the machine can travel anywhere. Homing works in both cases.
 
 ### Faults and controls
 
@@ -267,11 +338,10 @@ The emulator is meant to test a sender, not to predict how a machine moves:
 
 - **Motion**: moves run at constant speed, without acceleration. Arcs are drawn as short segments. Times are
   therefore shorter than on a real machine.
-- **Limits**: there are no soft limits and no real limit switches. Only the **Hard limit alarm** button raises a limit
-  alarm, and the machine can travel anywhere.
+- **Limits**: there are no soft limits (`$20`). Hard limits are optional, see [Limit switches](#limit-switches).
 - **Spindle and coolant**: these are only states (shown in the information line).
-- **Homing**: `$H` moves nowhere. After a short delay the machine is at machine zero. Without `$22=1`, `$H` is
-  refused with error 5, as in Grbl.
+- **Homing**: the switches are always found, also if the tool was moved beyond them (it goes back). Without `$22=1`,
+  `$H` is refused with error 5, as in Grbl.
 - **Protocol coverage**: the protocol details that matter for rasPyCNC are emulated: line buffer, planner, the timing
   of `ok`, alarm lock, check mode reset, and jog cancel on 1.1 only. Parameters, sleep mode, startup blocks (`$N`) and
   overrides are accepted but have no effect.

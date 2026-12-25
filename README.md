@@ -31,6 +31,7 @@ Try the program without any hardware:
 
 Or run the complete simulation, with the Grbl emulator and a virtual joypad in their own windows:
 
+    pip install -r requirements-emulator.txt    # optional: 3D view
     python3 run_simulation.py
 
 Test it against the emulator. Run the emulator in a second terminal:

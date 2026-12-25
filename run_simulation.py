@@ -19,7 +19,7 @@
 """
 Starts the complete simulation: the Grbl emulator, the joypad emulator and rasPyCNC, connected to each other.
 
-    python3 run_simulation.py [--grbl 1.1|0.9] [--homing] [--speed 5] [--headless] [--no-joypad] [rasPyCNC options]
+    python3 run_simulation.py [--grbl 1.1|0.9] [--no-homing] [--speed 5] [--headless] [--no-joypad] [rasPyCNC options]
 
 Closing rasPyCNC or the Grbl emulator (or Ctrl-C) ends the simulation. Closing the joypad only unplugs it.
 """
@@ -43,8 +43,9 @@ def buildCommands(args, appArgs, link, joypadName):
     """name -> command line of each program, in starting order"""
     emulator = script("emulator", "grbl_emulator_gui.py") + [
         "--link", link, "--grbl", args.grbl, "--speed", str(args.speed), "--probe-z", str(args.probe_z)]
-    if args.homing:
-        emulator.append("--homing")
+    emulator.append("--homing" if args.homing else "--no-homing")
+    if args.no_3d:
+        emulator.append("--no-3d")
     if args.headless:
         emulator.append("--headless")
     commands = {"Grbl emulator": emulator}
@@ -101,9 +102,11 @@ def main(argv=None):
         description="Run rasPyCNC with an emulated Grbl board and an emulated joypad",
         epilog="All other options are passed to raspyCNC.py, e.g. -f")
     parser.add_argument("--grbl", default="1.1", choices=["1.1", "0.9"], help="emulated Grbl version")
-    parser.add_argument("--homing", action="store_true", help="enable homing: the machine starts locked")
+    parser.add_argument("--homing", action=argparse.BooleanOptionalAction, default=True,
+                        help="the machine starts locked and must be homed")
     parser.add_argument("--speed", type=float, default=1, help="simulation speed factor")
     parser.add_argument("--probe-z", type=float, default=-10.0, help="machine Z of the probe surface")
+    parser.add_argument("--no-3d", action="store_true", help="no 3D view in the Grbl emulator")
     parser.add_argument("--headless", action="store_true", help="run the Grbl emulator without its window")
     parser.add_argument("--no-joypad", action="store_true",
                         help="no virtual joypad: use the real one, if connected")

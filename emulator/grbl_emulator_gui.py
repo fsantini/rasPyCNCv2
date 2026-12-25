@@ -20,7 +20,7 @@
 Graphical Grbl emulator. It creates a pseudo terminal (by default linked to /tmp/ttyGRBL) that behaves like a Grbl
 board, and shows the machine state, the tool path and the serial traffic.
 
-    python3 emulator/grbl_emulator_gui.py [--link /tmp/ttyGRBL] [--grbl 1.1|0.9] [--homing] [--speed 5]
+    python3 emulator/grbl_emulator_gui.py [--link /tmp/ttyGRBL] [--grbl 1.1|0.9] [--no-homing] [--speed 5]
     python3 raspyCNC.py -p /tmp/ttyGRBL
 
 With --headless, no window is opened (useful for automated tests or to run it on another machine via ssh).
@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBo
 
 from emulator.grbl_core import GrblEmulator  # noqa: E402
 from emulator.pty_link import PtyLink  # noqa: E402
+from emulator.toolpath_style import STYLES, segmentStyle  # noqa: E402
 
 SPEEDS = [1, 2, 5, 10, 20, 50]
 
@@ -76,14 +77,14 @@ STATE_COLORS = {'Idle': '#2e7d32', 'Run': '#1565c0', 'Jog': '#00838f', 'Hold': '
                 'Home': '#6a1b9a', 'Check': '#5d4037'}
 
 class ToolpathView(QWidget):
-    """Top (XY) view of the tool path in machine coordinates, drawn incrementally on a pixmap"""
+    """Top (XY) view of the tool path, drawn incrementally on a pixmap"""
 
     MARGIN = 20
 
     def __init__(self, emulator, parent=None):
         QWidget.__init__(self, parent)
         self.emulator = emulator
-        self.setMinimumSize(400, 300)
+        self.setMinimumSize(260, 180)
         self.segments = []
         self.index = 0
         self.epoch = None
@@ -109,7 +110,7 @@ class ToolpathView(QWidget):
         self.update()
 
     def _updateBounds(self, segments):
-        pos = self.snapshot['mpos']
+        pos = self.snapshot['tool']
         xs = [s[0] for s in segments] + [s[3] for s in segments] + [pos[0]]
         ys = [s[1] for s in segments] + [s[4] for s in segments] + [pos[1]]
         b = (min(xs), max(xs), min(ys), max(ys))
@@ -170,24 +171,13 @@ class ToolpathView(QWidget):
         painter = QPainter(self.pixmap)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         tr, _ = self._transform()
-        wcoZ = self.snapshot['wco'][2]
-        pens = {
-            'rapid': QPen(QColor('#bbbbbb'), 1, Qt.PenStyle.DashLine),
-            'cut': QPen(QColor('#d84315'), 1.5),
-            'air': QPen(QColor('#1e88e5'), 1),
-            'jog': QPen(QColor('#43a047'), 1.5),
-            'probe': QPen(QColor('#8e24aa'), 3),
-        }
+        workZ0 = self.snapshot['origin'][2]
+        pens = {name: QPen(QColor(color), 1.5) for name, (_, color) in STYLES.items()}
+        pens['rapid'] = QPen(QColor(STYLES['rapid'][1]), 1, Qt.PenStyle.DashLine)
+        pens['air'].setWidthF(1)
+        pens['probe'].setWidthF(3)
         for s in segments:
-            kind = s[6]
-            if kind == 0:
-                pen = pens['rapid']
-            elif kind in ('jog',):
-                pen = pens['jog']
-            elif kind == 'probe':
-                pen = pens['probe']
-            else:
-                pen = pens['cut'] if min(s[2], s[5]) < wcoZ - 1e-6 else pens['air']
+            pen = pens[segmentStyle(s, workZ0)]
             painter.setPen(pen)
             p0 = tr(s[0], s[1])
             p1 = tr(s[3], s[4])
@@ -206,14 +196,13 @@ class ToolpathView(QWidget):
         tr, _ = self._transform()
         snap = self.snapshot
         # work origin
-        wco = snap['wco']
-        o = tr(wco[0], wco[1])
+        o = tr(snap['origin'][0], snap['origin'][1])
         painter.setPen(QPen(QColor('#555555'), 1))
         painter.drawLine(o + QPointF(-8, 0), o + QPointF(8, 0))
         painter.drawLine(o + QPointF(0, -8), o + QPointF(0, 8))
         painter.drawText(o + QPointF(4, -4), "W0")
         # tool
-        p = tr(snap['mpos'][0], snap['mpos'][1])
+        p = tr(snap['tool'][0], snap['tool'][1])
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(QPen(QColor('#c62828'), 2))
         painter.drawEllipse(p, 6, 6)
@@ -222,13 +211,23 @@ class ToolpathView(QWidget):
         # legend
         painter.setFont(QFont(painter.font().family(), 8))
         y = 14
-        for text, color in (("rapid", '#bbbbbb'), ("feed above work Z0", '#1e88e5'),
-                            ("feed below work Z0", '#d84315'), ("jog", '#43a047'), ("probe", '#8e24aa')):
+        for text, color in STYLES.values():
             painter.setPen(QPen(QColor(color), 3))
             painter.drawLine(QPointF(8, y - 4), QPointF(24, y - 4))
             painter.setPen(QColor('#333333'))
             painter.drawText(QPointF(30, y), text)
             y += 14
+
+
+def makeView3D(emulator):
+    """The 3D view, or None if its packages are not installed"""
+    try:
+        from emulator.view3d import MachineView3D
+    except ImportError as e:
+        print("No 3D view (%s). To enable it: pip install -r requirements-emulator.txt" % e)
+        return None
+    return MachineView3D(emulator)
+
 
 class EmulatorWindow(QMainWindow):
     def __init__(self, args):
@@ -250,14 +249,20 @@ class EmulatorWindow(QMainWindow):
         central = QWidget()
         self.setCentralWidget(central)
         splitter = QSplitter(Qt.Orientation.Vertical)
-        top = QWidget()
-        topLayout = QHBoxLayout(top)
-        topLayout.setContentsMargins(0, 0, 0, 0)
         self.view = ToolpathView(self.emulator)
-        topLayout.addWidget(self.view, 1)
+        self.view3d = None if self.args.no_3d else makeView3D(self.emulator)
 
         panel = QVBoxLayout()
-        topLayout.addLayout(panel)
+        self.estopButton = QPushButton()
+        self.estopButton.setCheckable(True)
+        self.estopButton.setMinimumHeight(48)
+        self.estopButton.setStyleSheet(
+            "QPushButton { font-weight: bold; font-size: 15px; color: white; background: #d50000;"
+            " border: 3px solid #ffc400; border-radius: 8px; }"
+            "QPushButton:checked { background: #7f0000; }")
+        self.estopButton.toggled.connect(self.emergencyStop)
+        self.emergencyStop(False)
+        panel.addWidget(self.estopButton)
 
         box = QGroupBox("Connection")
         form = QFormLayout(box)
@@ -289,6 +294,9 @@ class EmulatorWindow(QMainWindow):
         self.versionCombo.setCurrentText(self.args.grbl)
         self.homingCheck = QCheckBox("Homing enabled ($22)")
         self.homingCheck.setChecked(self.args.homing)
+        self.limitsCheck = QCheckBox("Limit switches ($21)")
+        self.limitsCheck.setToolTip("Hard limits: the machine stops with an alarm at the ends of the travel")
+        self.limitsCheck.toggled.connect(lambda v: self.emulator.settings.__setitem__(21, 1 if v else 0))
         self.wcoCheck = QCheckBox("WCO in status (1.1)")
         self.wcoCheck.setChecked(True)
         self.wcoCheck.toggled.connect(lambda v: setattr(self.emulator, 'report_wco', v))
@@ -301,10 +309,11 @@ class EmulatorWindow(QMainWindow):
         grid.addWidget(QLabel("Grbl version:"), 0, 0)
         grid.addWidget(self.versionCombo, 0, 1)
         grid.addWidget(self.homingCheck, 1, 0, 1, 2)
-        grid.addWidget(self.wcoCheck, 2, 0, 1, 2)
-        grid.addWidget(QLabel("Speed:"), 3, 0)
-        grid.addWidget(self.speedCombo, 3, 1)
-        grid.addWidget(powerButton, 4, 0, 1, 2)
+        grid.addWidget(self.limitsCheck, 2, 0, 1, 2)
+        grid.addWidget(self.wcoCheck, 3, 0, 1, 2)
+        grid.addWidget(QLabel("Speed:"), 4, 0)
+        grid.addWidget(self.speedCombo, 4, 1)
+        grid.addWidget(powerButton, 5, 0, 1, 2)
         panel.addWidget(box)
 
         box = QGroupBox("Probe surface (machine coords)")
@@ -371,13 +380,25 @@ class EmulatorWindow(QMainWindow):
         clearLog.clicked.connect(self.console.clear)
         bottomLayout.addWidget(self.console)
 
-        splitter.addWidget(top)
-        splitter.addWidget(bottom)
-        splitter.setStretchFactor(0, 3)
-        splitter.setStretchFactor(1, 1)
-        layout = QVBoxLayout(central)
-        layout.addWidget(splitter)
-        self.resize(1100, 800)
+        splitter.addWidget(self.view3d or self.view)
+        if self.view3d is not None:  # the top view goes in the corner
+            bottomSplitter = QSplitter(Qt.Orientation.Horizontal)
+            bottomSplitter.addWidget(self.view)
+            bottomSplitter.addWidget(bottom)
+            bottomSplitter.setSizes([340, 460])
+            splitter.addWidget(bottomSplitter)
+        else:
+            splitter.addWidget(bottom)
+        splitter.setStretchFactor(0, 1)
+        splitter.setSizes([560, 260])
+        layout = QHBoxLayout(central)
+        layout.addWidget(splitter, 1)
+        layout.addLayout(panel)
+        self.resize(1200, 840)
+
+    def emergencyStop(self, pressed):
+        self.emulator.emergency_stop(pressed)
+        self.estopButton.setText("STOPPED - click to release" if pressed else "EMERGENCY STOP")
 
     def toggleConnection(self):
         if self.link.connected:
@@ -410,16 +431,20 @@ class EmulatorWindow(QMainWindow):
             self.console.appendPlainText('\n'.join(lines))
         snap = self.emulator.snapshot()
         state = snap['state'].split(':')[0]
-        self.stateLabel.setText(snap['state'] + (" (check mode)" if snap['checkMode'] and state != 'Check' else ""))
+        self.stateLabel.setText(snap['state'] + (" (check mode)" if snap['checkMode'] and state != 'Check' else "")
+                                + (" (emergency stop)" if snap['estop'] else ""))
         self.stateLabel.setStyleSheet("font-weight: bold; color: white; padding: 2px; background: %s;"
                                       % STATE_COLORS.get(state, '#555555'))
         fmt = lambda v: "X %.3f  Y %.3f  Z %.3f" % tuple(v)
         self.mposLabel.setText(fmt(snap['mpos']))
+        self.limitsCheck.setChecked(snap['limits'])  # the host can change it too
         self.wposLabel.setText(fmt(snap['wpos']))
         self.wcoLabel.setText(fmt(snap['wco']))
         self.infoLabel.setText("Grbl %s | feed %d | spindle %s | planner %d | lines %d"
                                % (snap['version'], snap['feed'], snap['spindle'], snap['planner'], snap['lines']))
         self.view.refresh()
+        if self.view3d is not None:
+            self.view3d.refresh()
 
     def closeEvent(self, event):
         self.timer.stop()
@@ -444,9 +469,11 @@ def main():
     parser = argparse.ArgumentParser(description="Grbl emulator for testing rasPyCNC")
     parser.add_argument("--link", default="/tmp/ttyGRBL", help="symbolic link to the pseudo terminal (default /tmp/ttyGRBL)")
     parser.add_argument("--grbl", default="1.1", choices=["1.1", "0.9"], help="emulated Grbl version")
-    parser.add_argument("--homing", action="store_true", help="enable homing ($22=1): the machine starts locked")
+    parser.add_argument("--homing", action=argparse.BooleanOptionalAction, default=True,
+                        help="homing ($22=1): the machine starts locked and must be homed")
     parser.add_argument("--speed", type=float, default=1, help="simulation speed factor")
     parser.add_argument("--probe-z", type=float, default=-10.0, help="machine Z of the probe surface")
+    parser.add_argument("--no-3d", action="store_true", help="only the 2D top view (e.g. if OpenGL doesn't work)")
     parser.add_argument("--headless", action="store_true", help="no window")
     parser.add_argument("-v", "--verbose", action="store_true", help="print the serial traffic (headless mode)")
     args = parser.parse_args()

@@ -60,7 +60,7 @@ def test_unplug_and_reconnect(qtbot, link, monkeypatch):
 def test_headless_emulator_process(qapp, tmp_path):
     linkPath = str(tmp_path / "ttyEMU")
     proc = subprocess.Popen([sys.executable, os.path.join(HERE, "emulator", "grbl_emulator_gui.py"), "--headless",
-                             "--link", linkPath, "--grbl", "0.9", "--speed", "20"],
+                             "--link", linkPath, "--grbl", "0.9", "--speed", "20", "--no-homing"],
                             stdout=subprocess.PIPE, text=True)
     try:
         assert "listening" in proc.stdout.readline()

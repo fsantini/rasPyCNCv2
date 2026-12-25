@@ -116,6 +116,7 @@ answer. The real input devices are never opened (`InputHub.disableReaders = True
 | `test_runner.py`         | Job streaming, pause/resume, the `@pause` host command, stop, line errors with Ignore/Abort. |
 | `test_joystick.py`       | Joypad and Shuttle event decoding, axis normalization, consumer activation order. |
 | `test_uinput.py`         | The virtual joypad through the kernel and the real reader: events, grab, unplug/reconnect, the joypad window, jogging. |
+| `test_emulator_gui.py`   | The emulator window and the contents and mouse control of its 3D view (skipped without `requirements-emulator.txt`). |
 | `test_simulation.py`     | `run_simulation.py`: command lines, starting and stopping the programs.       |
 | `test_ui.py`             | Whole program, driven by joypad events: startup, jogging, the joystick after a job end, pause/jog/resume, stop and reconnect, cancel during pause, file list, check mode, probing, error dialogs, homing at startup. |
 | `test_pty.py`            | The real path: pyserial over a pseudo terminal, unplug/reconnect, the headless emulator as a subprocess. |

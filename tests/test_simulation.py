@@ -30,17 +30,20 @@ def run(monkeypatch, commands):
 
 
 def test_commands():
-    args = argparse.Namespace(grbl="0.9", homing=True, speed=5, probe_z=-3, headless=True, no_joypad=False)
+    args = argparse.Namespace(grbl="0.9", homing=True, speed=5, probe_z=-3, headless=True, no_3d=True,
+                              no_joypad=False)
     commands = run_simulation.buildCommands(args, ["-f"], "/x/tty", "Pad")
     assert list(commands) == ["Grbl emulator", "joypad emulator", "rasPyCNC"]
     assert all(os.path.exists(c[1]) for c in commands.values())
     assert commands["Grbl emulator"][2:] == ["--link", "/x/tty", "--grbl", "0.9", "--speed", "5", "--probe-z", "-3",
-                                             "--homing", "--headless"]
+                                             "--homing", "--no-3d", "--headless"]
     assert commands["joypad emulator"][2:] == ["--name", "Pad"]
     assert commands["rasPyCNC"][2:] == ["--port", "/x/tty", "--joypad", "Pad", "-f"]
     args.no_joypad = True
+    args.homing = False
     commands = run_simulation.buildCommands(args, [], "/x/tty", "Pad")
     assert commands["rasPyCNC"][2:] == ["--port", "/x/tty"] and len(commands) == 2
+    assert "--no-homing" in commands["Grbl emulator"]
 
 
 def test_closing_the_program_stops_everything(monkeypatch):

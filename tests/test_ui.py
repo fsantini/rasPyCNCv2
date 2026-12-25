@@ -290,3 +290,34 @@ def test_homing_at_startup(qtbot, dialogs):
     assert joystick_jogs(qtbot, emu, window)
     window.close()
     emu.stop()
+
+
+def test_emergency_stop_button_during_job(qtbot, dialogs, gcodefile):
+    """The button on the machine is pressed during a job. After releasing it, homing makes the machine usable again"""
+    emu = GrblEmulator(version='1.1', homing=True, time_scale=30)
+    emu.start()
+    window = MainWindow(make_writer(emu))
+    qtbot.addWidget(window)
+    window.start_app()
+    assert wait_until(lambda: window.currentWidget() is window.jogWidget, qtbot=qtbot)
+    load(qtbot, window, gcodefile)
+    emu.time_scale = 2
+    dialogs.answers["GCode error"] = SB.Abort
+    window.jogWidget.RunButton.click()
+    assert wait_until(lambda: window.runWidget.running and emu.snapshot()['state'] == 'Run', qtbot=qtbot)
+    emu.emergency_stop(True)
+    tool = emu.snapshot()['tool']
+    assert wait_until(lambda: "GCode error" in dialogs.titles(), qtbot=qtbot)
+    emu.time_scale = 30
+    # the program tries to home the machine, which is refused
+    assert wait_until(lambda: window.currentWidget() is window.jogWidget and not window.connecting, timeout=15, qtbot=qtbot)
+    assert emu.snapshot()['state'] == 'Alarm' and emu.snapshot()['tool'] == tool
+    emu.emergency_stop(False)
+    dialogs.answers["Grbl Error"] = SB.Yes  # perform reset
+    hat(HAT_X, -1)  # refused (alarm lock) -> dialog -> reset -> homing
+    hat(HAT_X, 0)
+    assert wait_until(lambda: "Grbl Error" in dialogs.titles(), qtbot=qtbot)
+    assert wait_until(lambda: emu.snapshot()['state'] == 'Idle' and not window.connecting, timeout=15, qtbot=qtbot)
+    assert joystick_jogs(qtbot, emu, window)
+    window.close()
+    emu.stop()

@@ -39,7 +39,9 @@ from collections import deque
 PLANNER_SIZE = 15
 LINE_BUFFER_SIZE = 80
 JOG_DECEL_TIME = 0.05  # s (machine time) the machine stays in the Jog state after a jog cancel
-HOMING_TIME = 1.5  # s (machine time)
+# With homing enabled, the tool is here when the emulator starts (homed machine coordinates: the limit switches are at 0)
+HOMING_START = (-120.0, -80.0, -5.0)
+HOMING_CYCLES = ((2,), (0, 1))  # as in Grbl: first Z, then X and Y together
 
 ERRORS_09 = {
     1: "Expected command letter",
@@ -50,6 +52,7 @@ ERRORS_09 = {
     8: "Busy or queued",
     9: "Alarm lock",
     11: "Line overflow",
+    13: "Check Door",
     20: "Unsupported command",
     21: "Modal group violation",
     22: "Undefined feed rate",
@@ -62,6 +65,7 @@ ALARMS_09 = {
     3: "Abort during cycle",
     4: "Probe fail",
     5: "Probe fail",
+    6: "Abort during cycle",
 }
 
 DEFAULT_SETTINGS = {
@@ -101,6 +105,7 @@ class Block:
         self.segment = 0
         self.segmentDone = 0.0
         self.probeMode = None
+        self.phases = deque()  # homing: ({axis: target}, {axis: feed}) or the seconds of a pause
 
     @property
     def target(self):
@@ -125,6 +130,11 @@ class GrblEmulator:
         self.prb = [0.0, 0.0, 0.0]
         self.prbOk = 0
         self.mpos = [0.0, 0.0, 0.0]
+        # Grbl doesn't know where the tool is when it starts: it reports 0 until the homing cycle. The physical position
+        # is mpos + frame. The frame is 0 after homing, and always if homing is disabled
+        self.frame = [0.0, 0.0, 0.0]
+        self._hasSwitches = False
+        self.estop = False  # the emergency stop button is pressed
 
         self._lock = threading.RLock()
         self._output = None
@@ -133,7 +143,7 @@ class GrblEmulator:
 
         # observers (for the GUI): called with (direction, line), direction is 'rx' or 'tx'
         self.line_listeners = []
-        self.toolpath = []  # (x0, y0, z0, x1, y1, z1, motion) in machine coordinates
+        self.toolpath = []  # (x0, y0, z0, x1, y1, z1, motion), physical position
         self._toolpathBase = 0
         self.toolpathEpoch = 0
         self.injectErrorNext = None
@@ -188,6 +198,20 @@ class GrblEmulator:
             self.planPos = list(self.mpos)
             self._raiseAlarm(code)
 
+    def emergency_stop(self, pressed):
+        """The emergency stop button of the machine, wired to the reset and safety door inputs of Grbl: when it is
+        pressed everything stops, and Grbl cannot be unlocked or homed until the button is released"""
+        with self._lock:
+            if pressed == self.estop:
+                return
+            self.estop = pressed
+            if pressed:
+                homing = self.planner and self.planner[0].kind == 'home'
+                self.planner.clear()
+                self.jogDecel = 0.0
+                self._raiseAlarm(6 if homing else 3)
+                self._softReset()
+
     def inject_error(self, code=20):
         """The next gcode line will be answered with error:code"""
         with self._lock:
@@ -223,13 +247,17 @@ class GrblEmulator:
                 'mpos': tuple(self.mpos),
                 'wpos': tuple(self._workPos(self.mpos)),
                 'wco': tuple(self._workOffset()),
-                'feed': self.planner[0].feed if self.planner and self.planner[0].kind in ('move', 'jog', 'probe') else 0.0,
+                'tool': tuple(self._physical(self.mpos)),  # physical positions, for drawing
+                'origin': tuple(self._physical(self._workOffset())),
+                'feed': self.planner[0].feed if self.planner and self.planner[0].kind != 'dwell' else 0.0,
                 'spindle': self.spindle,
                 'planner': len(self.planner),
                 'lines': self.linesReceived,
                 'checkMode': self.checkMode,
                 'version': self.version,
                 'homing': self.settings.get(22, 0) == 1,
+                'estop': self.estop,
+                'limits': self.settings.get(21, 0) == 1,
             }
 
     # ------------------------------------------------------------------ state
@@ -237,10 +265,19 @@ class GrblEmulator:
     def _powerUp(self):
         self.alarm = False
         self.alarmCode = None
+        # the tool stays where it is, but Grbl forgets the position
+        hasSwitches = self.settings.get(22, 0) == 1
+        if not hasSwitches:
+            self.frame = [0.0, 0.0, 0.0]
+        elif self._hasSwitches:
+            self.frame = self._physical(self.mpos)
+        else:
+            self.frame = list(HOMING_START)
+        self._hasSwitches = hasSwitches
         self.mpos = [0.0, 0.0, 0.0]
         self._resetVolatile()
         self._welcome()
-        if self.settings.get(22, 0) == 1:
+        if self.settings.get(22, 0) == 1 or self.estop:
             self.alarm = True
             self._send("[MSG:'$H'|'$X' to unlock]" if self.version == '1.1' else "['$H'|'$X' to unlock]")
 
@@ -273,7 +310,7 @@ class GrblEmulator:
     def _softReset(self):
         moving = bool(self.planner) and not self.hold or self.jogDecel > 0
         if moving:
-            self._raiseAlarm(3, report=True)
+            self._raiseAlarm(6 if self.planner and self.planner[0].kind == 'home' else 3, report=True)
         wasAlarm = self.alarm
         self._resetVolatile()
         self.alarm = wasAlarm
@@ -306,6 +343,9 @@ class GrblEmulator:
         if self.jogDecel > 0:
             return 'Jog'
         return 'Idle'
+
+    def _physical(self, mpos):
+        return [m + f for m, f in zip(mpos, self.frame)]
 
     def _workOffset(self):
         wcs = self.wcs[self.modal['wcs']]
@@ -490,6 +530,8 @@ class GrblEmulator:
                 self._send("[OPT:V,15,128]")
             return 'ok'
         if line == '$X':
+            if self.estop:
+                raise GrblError(13)
             if self.alarm:
                 self.alarm = False
                 self.alarmCode = None
@@ -498,14 +540,18 @@ class GrblEmulator:
         if line == '$H':
             if self.settings.get(22, 0) != 1:
                 raise GrblError(5)
+            if self.estop:
+                raise GrblError(13)
             if self.planner:
                 return 'wait'
-            block = Block('home', duration=HOMING_TIME)
+            block = Block('home')
+            block.phases = self._homingPhases()
 
             def homed():
                 self.alarm = False
-                self.mpos = [0.0, 0.0, 0.0]
-                self.planPos = [0.0, 0.0, 0.0]
+                self.mpos = self._physical(self.mpos)  # now Grbl knows the position
+                self.frame = [0.0, 0.0, 0.0]
+                self.planPos = list(self.mpos)
                 self._send("ok")
             block.on_done = homed
             self.planner.append(block)
@@ -865,7 +911,10 @@ class GrblEmulator:
             return
         while dt > 1e-12 and self.planner:
             block = self.planner[0]
-            if block.kind in ('dwell', 'home'):
+            if block.kind == 'home':
+                dt = self._advanceHoming(block, dt)
+                continue
+            if block.kind == 'dwell':
                 remaining = block.duration - block.elapsed
                 if dt >= remaining:
                     dt -= remaining
@@ -875,6 +924,54 @@ class GrblEmulator:
                     dt = 0
                 continue
             dt = self._advanceMove(block, dt)
+
+    def _homingPhases(self):
+        """The homing cycle of Grbl. For each group of axes: fast search of the switch ($25), pull-off ($27), slow
+        approach to locate the switch precisely ($24), pull-off. After each move there is a pause ($26)."""
+        s = self.settings
+        locate, seek, pulloff = s[24], s[25], s[27]
+        phases = deque()
+        for axes in HOMING_CYCLES:
+            switch, off = {}, {}
+            for i in axes:
+                negative = int(s[23]) & (1 << i)  # $23: the switch is at the negative end of the travel
+                position = -s[130 + i] if negative else 0.0
+                switch[i] = position - self.frame[i]
+                off[i] = switch[i] + (pulloff if negative else -pulloff)
+            for target, rate in ((switch, seek), (off, seek), (switch, locate), (off, seek)):
+                phases.append((target, {i: max(1.0, min(rate, s[110 + i])) for i in axes}))
+                phases.append(s[26] / 1000.0)
+        return phases
+
+    def _advanceHoming(self, block, dt):
+        """Each axis moves at the homing rate and stops at its own switch. Returns the time left"""
+        while block.phases and dt > 1e-12:
+            phase = block.phases[0]
+            if not isinstance(phase, tuple):  # pause
+                if dt < phase:
+                    block.phases[0] = phase - dt
+                    return 0
+                dt -= phase
+                block.phases.popleft()
+                continue
+            target, rates = phase
+            block.feed = max(rates.values())
+            newPos = list(self.mpos)
+            duration = 0.0
+            for i, rate in rates.items():
+                distance = target[i] - self.mpos[i]
+                axisTime = abs(distance) / (rate / 60.0)
+                duration = max(duration, axisTime)
+                newPos[i] = target[i] if axisTime <= dt else self.mpos[i] + distance * dt / axisTime
+            if duration > 0:
+                self._move(newPos, block)
+            if duration > dt:
+                return 0
+            dt -= duration
+            block.phases.popleft()
+        if not block.phases:
+            self._completeBlock()
+        return dt
 
     def _advanceMove(self, block, dt):
         speed = block.feed / 60.0  # mm/s
@@ -901,6 +998,11 @@ class GrblEmulator:
                 self.planPos = list(newPos)
                 self._completeBlock()
                 return dt
+            limit = self._limitContact(self.mpos, newPos)
+            if limit is not None:
+                self._move(limit, block)
+                self.trigger_alarm(1)
+                return 0
             self._move(newPos, block)
             if newDone >= seglen:
                 block.segment += 1
@@ -911,8 +1013,25 @@ class GrblEmulator:
             self._completeBlock()
         return dt
 
+    def _limitContact(self, a, b):
+        """Hard limits ($21): there are switches at both ends of each axis. Returns the point where the move a-b hits
+        one, or None. As in Grbl only the contact counts: a tool that is already on a switch can move away."""
+        if self.settings.get(21, 0) != 1:
+            return None
+        first = None
+        for i, (p, q) in enumerate(zip(self._physical(a), self._physical(b))):
+            for position, sign in ((0.0, 1), (-self.settings[130 + i], -1)):
+                before, after = (p - position) * sign, (q - position) * sign  # > 0: beyond the switch
+                if before < -1e-6 and after >= 0:
+                    t = before / (before - after)
+                    first = t if first is None else min(first, t)
+        if first is None:
+            return None
+        return [p + (q - p) * first for p, q in zip(a, b)]
+
     def _probeContact(self, pos):
-        return pos[2] <= self.probe_surface(pos[0], pos[1])
+        x, y, z = self._physical(pos)
+        return z <= self.probe_surface(x, y)
 
     def _findContact(self, a, b):
         for _ in range(40):
@@ -924,8 +1043,7 @@ class GrblEmulator:
         return b
 
     def _move(self, newPos, block):
-        old = self.mpos
-        self.toolpath.append((old[0], old[1], old[2], newPos[0], newPos[1], newPos[2],
+        self.toolpath.append((*self._physical(self.mpos), *self._physical(newPos),
                               block.motion if block.kind == 'move' else block.kind))
         if len(self.toolpath) > self.TOOLPATH_MAX:
             drop = self.TOOLPATH_MAX // 4
