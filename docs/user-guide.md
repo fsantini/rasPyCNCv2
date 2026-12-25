@@ -64,13 +64,14 @@ The program runs from the repository folder; it doesn't need to be installed.
 ## Starting the program
 
     cd rasPyCNCv2
-    python3 raspyCNC.py [-f] [-p PORT] [-d [--dummy-version 0.9]] [Qt options]
+    python3 raspyCNC.py [-f] [-p PORT] [-d [--dummy-version 0.9]] [--joypad NAME] [Qt options]
 
 | Option            | Meaning                                                                          |
 |-------------------|----------------------------------------------------------------------------------|
 | `-f`, `--fullscreen` | Fill the whole screen (normal use on the touchscreen).                        |
 | `-p`, `--port PORT`  | Serial port of the Grbl board, a path or a glob pattern. Default: `SERIAL_PATTERN` in `pycnc_config.py` (`/dev/ttyACM*`, the usual name of an Arduino Uno). |
 | `-d`, `--dummy`      | Don't use a serial port: talk to a built-in Grbl emulator. Good for trying the program. `--dummy-version 0.9` emulates Grbl 0.9. |
+| `--joypad NAME`      | Use the joypad whose device name contains `NAME`, instead of `JOY_IDENTIFIER` in `pycnc_config.py`. |
 | Qt options           | Passed to Qt, e.g. `-platform linuxfb`.                                        |
 
 ### Running on the touchscreen without a desktop

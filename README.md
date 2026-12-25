@@ -29,6 +29,10 @@ Try the program without any hardware:
 
     python3 raspyCNC.py -d
 
+Or run the complete simulation, with the Grbl emulator and a virtual joypad in their own windows:
+
+    python3 run_simulation.py
+
 Test it against the emulator. Run the emulator in a second terminal:
 
     python3 emulator/grbl_emulator_gui.py

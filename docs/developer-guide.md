@@ -31,7 +31,8 @@ The code must keep running on Raspberry Pi OS Bookworm, which has Python 3.11 an
 | `JogWidget/`, `RunWidget/`, `pyFileList/` | The screens: Qt Designer files (`*.ui`), generated code (`*_ui.py`) and the widget classes. |
 | `Joggers/`               | Input devices for jogging: keyboard, joypad, ShuttleXpress.                   |
 | `pyJoy/JoyEvdev.py`      | evdev input: device readers, `InputHub`, joypad navigation for the file list and run screens. |
-| `emulator/`              | The Grbl emulator (see [emulator.md](emulator.md)).                            |
+| `emulator/`              | The Grbl and joypad emulators (see [emulator.md](emulator.md)).                |
+| `run_simulation.py`      | Starts both emulators and rasPyCNC, connected to each other.                   |
 | `tests/`                 | pytest suite.                                                                  |
 
 ## Threading model
@@ -104,7 +105,8 @@ Things the code relies on (and the emulator reproduces):
 
 The tests run offscreen (`QT_QPA_PLATFORM=offscreen`). Message boxes are replaced by stubs that return a chosen
 answer. The real input devices are never opened (`InputHub.disableReaders = True`): joypad events are injected with
-`InputHub.injectEvent`. The emulator runs faster than real time (`time_scale`), so the tests are quick.
+`InputHub.injectEvent`. Only `test_uinput.py` uses the real reader, restricted to a virtual joypad; it is skipped if
+`/dev/uinput` is not accessible. The emulator runs faster than real time (`time_scale`), so the tests are quick.
 
 | File                     | Covers                                                                        |
 |--------------------------|-------------------------------------------------------------------------------|
@@ -113,6 +115,8 @@ answer. The real input devices are never opened (`InputHub.disableReaders = True
 | `test_grbl_writer.py`    | Connection, commands, status in both formats, probing, grid probing, Z compensation, check mode, jogging on 0.9/1.1, concurrent access from several threads, emergency stop. |
 | `test_runner.py`         | Job streaming, pause/resume, the `@pause` host command, stop, line errors with Ignore/Abort. |
 | `test_joystick.py`       | Joypad and Shuttle event decoding, axis normalization, consumer activation order. |
+| `test_uinput.py`         | The virtual joypad through the kernel and the real reader: events, grab, unplug/reconnect, the joypad window, jogging. |
+| `test_simulation.py`     | `run_simulation.py`: command lines, starting and stopping the programs.       |
 | `test_ui.py`             | Whole program, driven by joypad events: startup, jogging, the joystick after a job end, pause/jog/resume, stop and reconnect, cancel during pause, file list, check mode, probing, error dialogs, homing at startup. |
 | `test_pty.py`            | The real path: pyserial over a pseudo terminal, unplug/reconnect, the headless emulator as a subprocess. |
 

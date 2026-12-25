@@ -337,7 +337,12 @@ def main(argv=None):
     parser.add_argument("-p", "--port", default=None,
                         help="serial port (glob pattern), e.g. the link created by the Grbl emulator. Default: %s"
                              % pycnc_config.SERIAL_PATTERN)
+    parser.add_argument("--joypad", default=None, metavar="NAME",
+                        help="use the joypad whose device name contains NAME. Default: %s" % pycnc_config.JOY_IDENTIFIER)
     args, qtArgs = parser.parse_known_args(argv[1:])  # unknown arguments are passed to Qt (e.g. -platform linuxfb)
+
+    if args.joypad:
+        pycnc_config.JOY_IDENTIFIER = args.joypad
 
     # the interface is designed in pixels for a 480x320 screen: don't let Qt scale it
     os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "0")

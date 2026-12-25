@@ -15,6 +15,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt -r requiremen
 .venv/bin/python -m pytest                                   # all tests (offscreen, never opens real input devices)
 .venv/bin/python -m pytest tests/test_ui.py -k job_end       # a single test
 python3 raspyCNC.py -d                                       # whole program against an in-process emulator
+python3 run_simulation.py                                    # Grbl emulator + virtual joypad (uinput) + program
 python3 emulator/grbl_emulator_gui.py & python3 raspyCNC.py -p /tmp/ttyGRBL   # against the emulator GUI over a pty
 UIC=.venv/bin/pyside6-uic ./rebuild_ui.sh                    # regenerate *_ui.py from the 480x320 *.ui files
 ```

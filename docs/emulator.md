@@ -26,7 +26,25 @@ The emulator has three parts:
 | `emulator/pty_link.py`          | Connects the simulation to a Linux pseudo terminal, i.e. a virtual serial port. |
 | `emulator/grbl_emulator_gui.py` | The program you start: the window described below, or a headless server.        |
 
-## Quick start
+## Everything at once: `run_simulation.py`
+
+    python3 run_simulation.py
+
+This starts the Grbl emulator, the [joypad emulator](#joypad-emulator) and rasPyCNC, already connected to each other.
+Closing rasPyCNC or the Grbl emulator (or Ctrl-C in the terminal) ends the simulation. Closing the joypad window only
+unplugs the joypad.
+
+| Option                                      | Meaning                                                          |
+|---------------------------------------------|------------------------------------------------------------------|
+| `--grbl`, `--homing`, `--speed`, `--probe-z` | Passed to the Grbl emulator, see [Command line options](#command-line-options). |
+| `--headless`                                | Run the Grbl emulator without its window.                        |
+| `--no-joypad`                               | Don't create a virtual joypad. A real one is used, if connected. |
+| anything else                               | Passed to `raspyCNC.py`, e.g. `-f`.                              |
+
+Each simulation uses its own serial port link and joypad name, so it doesn't interfere with a separately started
+emulator or with a real joypad.
+
+## Quick start with separate programs
 
 Open two terminals in the repository folder.
 
@@ -194,6 +212,38 @@ The same emulator without a window (no display needed). It prints the serial tra
 - in scripts.
 
 Stop it with Ctrl-C.
+
+## Joypad emulator
+
+    python3 emulator/joypad_emulator_gui.py [--name NAME]
+
+![Joypad emulator](images/joypad.png)
+
+Creates a virtual joypad with the Linux `uinput` system. rasPyCNC reads it through evdev like a real one, with no
+special configuration. Drag the hat and the sticks (they spring back when released) and hold down the buttons. The labels
+show what each button does, according to `pycnc_config.py`. **Unplug** removes the device, like pulling the USB cable; rasPyCNC
+finds it again about 2 seconds after **Plug in again**.
+
+If a real joypad is connected too, rasPyCNC may choose that one. Select the virtual one with
+`python3 raspyCNC.py --joypad "rasPyCNC Virtual"`.
+
+The program needs write access to `/dev/uinput`. If it is refused, the error message shows the commands that enable it.
+The ShuttleXpress is not emulated.
+
+`emulator/joypad_emulator.py` contains the device without the window, for scripts and tests (controls are numbered
+from 0; -1 is left/up):
+
+```python
+from emulator.joypad_emulator import VirtualJoypad
+
+joypad = VirtualJoypad()
+joypad.plug()
+joypad.stick(0, 1.0, 0)      # left stick fully to the right
+joypad.stick(0, 0, 0)
+joypad.button(8, True)       # button 9
+joypad.button(8, False)
+joypad.unplug()
+```
 
 ## Without a separate emulator: `raspyCNC.py -d`
 
