@@ -31,7 +31,7 @@ def run(monkeypatch, commands):
 
 def test_commands():
     args = argparse.Namespace(grbl="0.9", homing=True, speed=5, probe_z=-3, area=(100, 90, 80), headless=True, no_3d=True,
-                              no_joypad=False)
+                              no_joypad=False, no_tiling=True)
     commands = run_simulation.buildCommands(args, ["-f"], "/x/tty", "Pad")
     assert list(commands) == ["Grbl emulator", "joypad emulator", "rasPyCNC"]
     assert all(os.path.exists(c[1]) for c in commands.values())
@@ -40,6 +40,13 @@ def test_commands():
                                              "--homing", "--no-3d", "--headless"]
     assert commands["joypad emulator"][2:] == ["--name", "Pad"]
     assert commands["rasPyCNC"][2:] == ["--port", "/x/tty", "--joypad", "Pad", "-f"]
+    args.no_tiling = False
+    commands = run_simulation.buildCommands(args, [], "/x/tty", "Pad")
+    assert commands["Grbl emulator"][-2:] == ["--place", "right"]
+    assert commands["joypad emulator"][-2:] == ["--place", "bottom-left"]
+    assert commands["rasPyCNC"][-2:] == ["-qwindowgeometry", "+0+0"]
+    assert "-qwindowgeometry" not in run_simulation.buildCommands(args, ["-f"], "/x/tty", "Pad")["rasPyCNC"]
+    args.no_tiling = True
     args.no_joypad = True
     args.homing = False
     commands = run_simulation.buildCommands(args, [], "/x/tty", "Pad")

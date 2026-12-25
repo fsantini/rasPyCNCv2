@@ -41,6 +41,7 @@ from PySide6.QtWidgets import (QApplication, QGridLayout, QHBoxLayout, QLabel, Q
 
 import pycnc_config  # noqa: E402
 from emulator.joypad_emulator import DEFAULT_NAME, JoypadError, VirtualJoypad  # noqa: E402
+from emulator.window_place import addPlaceArgument, placeWindow  # noqa: E402
 
 
 class PadWidget(QWidget):
@@ -199,6 +200,7 @@ class JoypadWindow(QWidget):
 def main():
     parser = argparse.ArgumentParser(description="Joypad emulator for testing rasPyCNC")
     parser.add_argument("--name", default=DEFAULT_NAME, help="name of the virtual device (default: %(default)s)")
+    addPlaceArgument(parser)
     args = parser.parse_args()
     joypad = VirtualJoypad(args.name)
     try:
@@ -210,6 +212,7 @@ def main():
     app = QApplication(sys.argv[:1])
     window = JoypadWindow(joypad)
     window.show()
+    placeWindow(window, args.place)
     return app.exec()
 
 

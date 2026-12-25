@@ -52,11 +52,17 @@ def buildCommands(args, appArgs, link, joypadName):
         emulator.append("--no-3d")
     if args.headless:
         emulator.append("--headless")
+    if not args.no_tiling:
+        emulator += ["--place", "right"]
     commands = {"Grbl emulator": emulator}
     app = script("raspyCNC.py") + ["--port", link]
     if not args.no_joypad:
         commands["joypad emulator"] = script("emulator", "joypad_emulator_gui.py") + ["--name", joypadName]
+        if not args.no_tiling:
+            commands["joypad emulator"] += ["--place", "bottom-left"]
         app += ["--joypad", joypadName]  # not a real joypad that may be connected too
+    if not args.no_tiling and not {"-f", "--fullscreen"} & set(appArgs):
+        app += ["-qwindowgeometry", "+0+0"]  # Qt option: top left
     commands["rasPyCNC"] = app + appArgs
     return commands
 
@@ -115,6 +121,7 @@ def main(argv=None):
                         help="machine Z of the probe surface. Default: %(default)g")
     parser.add_argument("--no-3d", action="store_true", help="no 3D view in the Grbl emulator")
     parser.add_argument("--headless", action="store_true", help="run the Grbl emulator without its window")
+    parser.add_argument("--no-tiling", action="store_true", help="don't arrange the windows on the screen")
     parser.add_argument("--no-joypad", action="store_true",
                         help="no virtual joypad: use the real one, if connected")
     args, appArgs = parser.parse_known_args(argv)

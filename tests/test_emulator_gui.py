@@ -73,6 +73,37 @@ def test_window_without_3d(qtbot, tmp_path):
     window.close()
 
 
+def test_window_fits_next_to_the_others(qtbot, tmp_path):
+    """Full HD at 125%: 1536x864, minus the panel, the title bar and the joypad window (about 520 wide)"""
+    pytest.importorskip("pyqtgraph")
+    pytest.importorskip("OpenGL")
+    args = argparse.Namespace(grbl="1.1", homing=True, speed=1, probe_z=-60, area=(200, 100, 90), no_3d=False,
+                              link=str(tmp_path / ("long" * 30)))
+    window = grbl_emulator_gui.EmulatorWindow(args)
+    qtbot.addWidget(window)
+    size = window.size().expandedTo(window.minimumSizeHint())
+    assert window.view3d is not None and size.width() <= 1000 and size.height() <= 780
+    window.close()
+
+
+@pytest.mark.parametrize("place", ["right", "bottom-left"])
+def test_place_window(qtbot, place):
+    from PySide6.QtWidgets import QWidget
+    from emulator.window_place import placeWindow
+    window = QWidget()
+    qtbot.addWidget(window)
+    window.resize(200, 100)
+    window.show()
+    placeWindow(window, place)
+    area = window.screen().availableGeometry()
+
+    def placed():
+        frame = window.frameGeometry()
+        return (frame.right() == area.right() and frame.top() == area.top() if place == "right" else
+                frame.left() == area.left() and frame.bottom() == area.bottom())
+    qtbot.waitUntil(placed)
+
+
 def test_3d_path_and_spindle(view, emu):
     from emulator.view3d import COLORS
     run_moves(emu, b"G0 X10\nG1 Z-1 F500\nG1 Y20\nM3 S1000\n")
@@ -96,6 +127,10 @@ def test_3d_long_path_is_split(view, emu, monkeypatch):
         view.refresh()
     assert len(view.pathItems) == 3
     assert [len(item.pos) for item in view.pathItems] == [20, 20, 10]
+
+
+def test_3d_whole_spindle_is_visible(view, emu):
+    assert view.low[2] <= emu.snapshot()['tool'][2] and view.high[2] >= emu.snapshot()['tool'][2] + 64
 
 
 def test_3d_surface_follows_the_slope(view, emu):

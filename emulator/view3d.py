@@ -45,13 +45,15 @@ def cylinder(r0, r1, z, length, cols, color):
 class Spindle:
     """The tool tip is at the origin of the items"""
 
+    HEIGHT = 64.0
+
     def __init__(self, view):
         steel, dark, body = (1, 1, 1, 1), (0.6, 0.6, 0.65, 1), (0.4, 0.65, 1, 1)
         # few sides, so that the rotation is visible
         self.rotating = [cylinder(0, 1.5, 0, 3, 4, steel), cylinder(1.5, 1.5, 3, 15, 4, steel),
                          cylinder(3, 6, 18, 2, 6, dark), cylinder(6, 6, 20, 6, 6, dark)]
         self.fixed = [cylinder(6, 11, 26, 3, 32, body), cylinder(11, 11, 29, 35, 32, body),
-                      cylinder(11, 0, 64, 0.01, 32, body)]
+                      cylinder(11, 0, self.HEIGHT, 0.01, 32, body)]
         self.angle = 0
         self.position = None
         for item in self.rotating + self.fixed:
@@ -118,7 +120,8 @@ class MachineView3D(gl.GLViewWidget):
         if snap['origin'] != self.origin:
             self.origin = snap['origin']
             self._drawOrigin()
-        self._include([snap['tool'], snap['origin']])
+        x, y, z = snap['tool']
+        self._include([snap['tool'], (x, y, z + Spindle.HEIGHT), snap['origin']])
         self._updateArea(workingArea(snap))
         self._drawSurface()
         self.spindle.update(snap['tool'], snap['spindle'] != 'M5')

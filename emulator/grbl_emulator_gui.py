@@ -44,6 +44,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBo
 
 from emulator.grbl_core import DEFAULT_SURFACE_Z, DEFAULT_TRAVEL, GrblEmulator  # noqa: E402
 from emulator.pty_link import PtyLink  # noqa: E402
+from emulator.window_place import addPlaceArgument, placeWindow  # noqa: E402
 from emulator.toolpath_style import LIMITS_COLOR, STYLES, segmentStyle, workingArea  # noqa: E402
 
 SPEEDS = [1, 2, 5, 10, 20, 50]
@@ -273,9 +274,10 @@ class EmulatorWindow(QMainWindow):
         self.view3d = None if self.args.no_3d else makeView3D(self.emulator)
 
         panel = QVBoxLayout()
+        panel.setSpacing(4)
         self.estopButton = QPushButton()
         self.estopButton.setCheckable(True)
-        self.estopButton.setMinimumHeight(48)
+        self.estopButton.setMinimumHeight(44)
         self.estopButton.setStyleSheet(
             "QPushButton { font-weight: bold; font-size: 15px; color: white; background: #d50000;"
             " border: 3px solid #ffc400; border-radius: 8px; }"
@@ -288,10 +290,15 @@ class EmulatorWindow(QMainWindow):
         form = QFormLayout(box)
         self.portLabel = QLabel("%s -> %s" % (self.link.path, self.link.slaveName))
         self.portLabel.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        form.addRow("Port:", self.portLabel)
-        self.connectButton = QPushButton("Unplug (simulate disconnect)")
+        self.portLabel.setMinimumWidth(50)  # a long path must not make the window wider
+        self.portLabel.setToolTip(self.portLabel.text())
+        self.connectButton = QPushButton("Unplug")
+        self.connectButton.setToolTip("Simulates a disconnected USB cable")
         self.connectButton.clicked.connect(self.toggleConnection)
-        form.addRow(self.connectButton)
+        row = QHBoxLayout()
+        row.addWidget(self.portLabel, 1)
+        row.addWidget(self.connectButton)
+        form.addRow(row)
         panel.addWidget(box)
 
         box = QGroupBox("Machine")
@@ -312,28 +319,31 @@ class EmulatorWindow(QMainWindow):
         self.versionCombo = QComboBox()
         self.versionCombo.addItems(["1.1", "0.9"])
         self.versionCombo.setCurrentText(self.args.grbl)
-        self.homingCheck = QCheckBox("Homing enabled ($22)")
+        self.homingCheck = QCheckBox("Homing ($22)")
         self.homingCheck.setChecked(self.args.homing)
         self.limitsCheck = QCheckBox("Limit switches ($21)")
         self.limitsCheck.setToolTip("Hard limits: the machine stops with an alarm at the ends of the travel")
         self.limitsCheck.toggled.connect(lambda v: self.emulator.settings.__setitem__(21, 1 if v else 0))
-        self.wcoCheck = QCheckBox("WCO in status (1.1)")
+        self.wcoCheck = QCheckBox("WCO in status")
         self.wcoCheck.setChecked(True)
         self.wcoCheck.toggled.connect(lambda v: setattr(self.emulator, 'report_wco', v))
         self.speedCombo = QComboBox()
         self.speedCombo.addItems(["%dx" % s for s in SPEEDS])
         self.speedCombo.setCurrentText("%dx" % self.args.speed if self.args.speed in SPEEDS else "1x")
         self.speedCombo.currentIndexChanged.connect(lambda i: setattr(self.emulator, 'time_scale', SPEEDS[i]))
-        powerButton = QPushButton("Power cycle (apply)")
+        powerButton = QPushButton("Power cycle")
+        powerButton.setToolTip("Restarts Grbl with the selected version and homing setting")
         powerButton.clicked.connect(self.powerCycle)
-        grid.addWidget(QLabel("Grbl version:"), 0, 0)
-        grid.addWidget(self.versionCombo, 0, 1)
-        grid.addWidget(self.homingCheck, 1, 0, 1, 2)
-        grid.addWidget(self.limitsCheck, 2, 0, 1, 2)
-        grid.addWidget(self.wcoCheck, 3, 0, 1, 2)
-        grid.addWidget(QLabel("Speed:"), 4, 0)
-        grid.addWidget(self.speedCombo, 4, 1)
-        grid.addWidget(powerButton, 5, 0, 1, 2)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Grbl:"))
+        row.addWidget(self.versionCombo, 1)
+        row.addWidget(QLabel("Speed:"))
+        row.addWidget(self.speedCombo, 1)
+        grid.addLayout(row, 0, 0, 1, 2)
+        grid.addWidget(self.homingCheck, 1, 0)
+        grid.addWidget(self.limitsCheck, 1, 1)
+        grid.addWidget(self.wcoCheck, 2, 0)
+        grid.addWidget(powerButton, 2, 1)
         panel.addWidget(box)
 
         box = QGroupBox("Probe surface (machine coords)")
@@ -351,8 +361,11 @@ class EmulatorWindow(QMainWindow):
         self.slopeX.valueChanged.connect(lambda v: self.surface.__setitem__('sx', v))
         self.slopeY.valueChanged.connect(lambda v: self.surface.__setitem__('sy', v))
         form.addRow("Z at X0 Y0:", self.probeZ)
-        form.addRow("Slope X (mm/mm):", self.slopeX)
-        form.addRow("Slope Y (mm/mm):", self.slopeY)
+        row = QHBoxLayout()
+        row.addWidget(self.slopeX, 1)
+        row.addWidget(QLabel("Y:"))
+        row.addWidget(self.slopeY, 1)
+        form.addRow("Slope X:", row)
         panel.addWidget(box)
 
         box = QGroupBox("Faults and controls")
@@ -386,7 +399,7 @@ class EmulatorWindow(QMainWindow):
         bottomLayout = QVBoxLayout(bottom)
         bottomLayout.setContentsMargins(0, 0, 0, 0)
         header = QHBoxLayout()
-        header.addWidget(QLabel("Serial traffic (<- received from the host, -> sent by Grbl)"))
+        header.addWidget(QLabel("Serial traffic"))
         header.addStretch(1)
         self.showStatus = QCheckBox("show status reports")
         header.addWidget(self.showStatus)
@@ -395,6 +408,7 @@ class EmulatorWindow(QMainWindow):
         bottomLayout.addLayout(header)
         self.console = QPlainTextEdit()
         self.console.setReadOnly(True)
+        self.console.setToolTip("<- received from the host, -> sent by Grbl")
         self.console.setMaximumBlockCount(3000)
         self.console.setFont(QFont("monospace", 9))
         clearLog.clicked.connect(self.console.clear)
@@ -405,16 +419,16 @@ class EmulatorWindow(QMainWindow):
             bottomSplitter = QSplitter(Qt.Orientation.Horizontal)
             bottomSplitter.addWidget(self.view)
             bottomSplitter.addWidget(bottom)
-            bottomSplitter.setSizes([340, 460])
+            bottomSplitter.setSizes([300, 340])
             splitter.addWidget(bottomSplitter)
         else:
             splitter.addWidget(bottom)
         splitter.setStretchFactor(0, 1)
-        splitter.setSizes([560, 260])
+        splitter.setSizes([480, 230])
         layout = QHBoxLayout(central)
         layout.addWidget(splitter, 1)
         layout.addLayout(panel)
-        self.resize(1200, 840)
+        self.resize(980, 740)  # next to the other windows of run_simulation.py on a Full HD screen, also at 125%
 
     def emergencyStop(self, pressed):
         self.emulator.emergency_stop(pressed)
@@ -428,7 +442,7 @@ class EmulatorWindow(QMainWindow):
         else:
             self.emulator.power_cycle()  # the board is powered by USB
             self.link.open()
-            self.connectButton.setText("Unplug (simulate disconnect)")
+            self.connectButton.setText("Unplug")
             self.portLabel.setText("%s -> %s" % (self.link.path, self.link.slaveName))
 
     def powerCycle(self):
@@ -478,6 +492,7 @@ def runGui(args):
     app = QApplication(sys.argv[:1])
     window = EmulatorWindow(args)
     window.show()
+    placeWindow(window, args.place)
     signal.signal(signal.SIGINT, lambda *a: window.close())
     keepalive = QTimer()  # lets python handle Ctrl-C
     keepalive.timeout.connect(lambda: None)
@@ -496,6 +511,7 @@ def main():
                         help="size of the working area in mm ($130-$132). Default: %g %g %g" % DEFAULT_TRAVEL)
     parser.add_argument("--probe-z", type=float, default=DEFAULT_SURFACE_Z,
                         help="machine Z of the probe surface (the top of the working area is 0). Default: %(default)g")
+    addPlaceArgument(parser)
     parser.add_argument("--no-3d", action="store_true", help="only the 2D top view (e.g. if OpenGL doesn't work)")
     parser.add_argument("--headless", action="store_true", help="no window")
     parser.add_argument("-v", "--verbose", action="store_true", help="print the serial traffic (headless mode)")

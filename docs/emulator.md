@@ -40,8 +40,12 @@ unplugs the joypad.
 | `--grbl`, `--no-homing`, `--speed`, `--area`, `--probe-z` | Passed to the Grbl emulator, see [Command line options](#command-line-options). |
 | `--no-3d`                                   | Only the 2D top view in the Grbl emulator.                       |
 | `--headless`                                | Run the Grbl emulator without its window.                        |
+| `--no-tiling`                               | Don't arrange the windows (see below).                           |
 | `--no-joypad`                               | Don't create a virtual joypad. A real one is used, if connected. |
 | anything else                               | Passed to `raspyCNC.py`, e.g. `-f`.                              |
+
+The windows are arranged to fit a Full HD screen: rasPyCNC at the top left, the joypad at the bottom left and the Grbl
+emulator on the right. Programs can't choose their position on Wayland: move the windows by hand there.
 
 Each simulation uses its own serial port link and joypad name, so it doesn't interfere with a separately started
 emulator or with a real joypad.
@@ -157,7 +161,7 @@ material.
 
 Shows the link and the pseudo terminal it points to, e.g. `/tmp/ttyGRBL -> /dev/pts/6`.
 
-**Unplug (simulate disconnect)** closes the virtual port, as if the USB cable was pulled out. rasPyCNC loses the
+**Unplug** closes the virtual port, as if the USB cable was pulled out. rasPyCNC loses the
 connection and goes back to the splash screen, where it keeps trying to reconnect. **Plug in again** recreates the
 port. As on a real board powered by USB, the emulated Grbl restarts: positions and work offsets are lost.
 
@@ -176,10 +180,10 @@ port. As on a real board powered by USB, the emulated Grbl restarts: positions a
 |---------------------------|-------------|--------------------------------------------------------------|
 | Grbl version              | power cycle | 1.1 or 0.9.                                                  |
 | Limit switches ($21)      | immediately | Hard limits, off by default as in Grbl. See [Limit switches](#limit-switches). |
-| Homing enabled ($22)      | power cycle | If checked, the board starts locked in alarm state until homing (`$H`) or unlock (`$X`). |
+| Homing ($22)      | power cycle | If checked, the board starts locked in alarm state until homing (`$H`) or unlock (`$X`). |
 | WCO in status (1.1)       | immediately | Grbl 1.1 only sends the work offset (`WCO:`) in some of its status reports. Uncheck this to test that rasPyCNC also works when the status reports never contain it (it then queries `$#`). |
 | Speed                     | immediately | 1x (real time) to 50x.                                       |
-| **Power cycle (apply)**   |             | Restarts the board with the selected version and homing settings, like switching it off and on. Positions, offsets and the planner are lost. |
+| **Power cycle**   |             | Restarts the board with the selected version and homing settings, like switching it off and on. Positions, offsets and the planner are lost. |
 
 At 50x, moves are very fast, and some things you would see on the screen at real speed (the progress bar, the jog
 position updates) happen in a flash. Use 1x–5x to test the interactive parts, and 10x–50x to run long jobs.
