@@ -24,7 +24,7 @@ import pyqtgraph.opengl as gl
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QVector3D
 
-from emulator.toolpath_style import STYLES, segmentStyle
+from emulator.toolpath_style import LIMITS_COLOR, STYLES, segmentStyle, workingArea
 
 COLORS = {name: QColor(color).getRgbF() for name, (_, color) in STYLES.items()}
 COLORS['rapid'] = QColor('#8a8a8a').getRgbF()  # thin light gray lines are hard to see in 3D
@@ -85,7 +85,9 @@ class MachineView3D(gl.GLViewWidget):
         self.pathItems = []
         self.vertices = []  # of the last path item
         self.colors = []
-        self.low = self.high = None  # limits of what is shown
+        self.contents = None  # limits of the tool path, the tool and the work origin
+        self.area = None  # between the limit switches, if they are enabled
+        self.low = self.high = None  # limits of what is shown, with the area
         self.surfaceKey = None
         self.origin = None
 
@@ -93,7 +95,9 @@ class MachineView3D(gl.GLViewWidget):
         self.surfaceItem.setDepthValue(10)  # transparent: drawn after everything else
         self.gridItem = gl.GLLinePlotItem(mode='lines', color=(0.45, 0.4, 0.3, 0.5), glOptions='translucent')
         self.originItem = gl.GLLinePlotItem(mode='lines', width=3, glOptions='opaque')
-        for item in (self.surfaceItem, self.gridItem, self.originItem):
+        self.areaItem = gl.GLLinePlotItem(mode='lines', width=2, color=QColor(LIMITS_COLOR).getRgbF(), glOptions='opaque')
+        self.areaItem.setVisible(False)
+        for item in (self.surfaceItem, self.gridItem, self.originItem, self.areaItem):
             self.addItem(item)
         self.spindle = Spindle(self)
         self.setCameraPosition(elevation=30, azimuth=-60)
@@ -115,6 +119,7 @@ class MachineView3D(gl.GLViewWidget):
             self.origin = snap['origin']
             self._drawOrigin()
         self._include([snap['tool'], snap['origin']])
+        self._updateArea(workingArea(snap))
         self._drawSurface()
         self.spindle.update(snap['tool'], snap['spindle'] != 'M5')
 
@@ -124,7 +129,7 @@ class MachineView3D(gl.GLViewWidget):
         self.pathItems = []
         self.vertices = []
         self.colors = []
-        self.low = self.high = None
+        self.contents = None
 
     def _addPath(self, segments, workZ0):
         for start in range(0, len(segments), CHUNK):
@@ -142,13 +147,30 @@ class MachineView3D(gl.GLViewWidget):
             self._include([s[0:3] for s in part] + [s[3:6] for s in part])
 
     def _include(self, points):
-        """Extends the limits of the view, in steps of BLOCK in X and Y"""
         points = np.array(points)
         low, high = points.min(axis=0), points.max(axis=0)
+        if self.contents is not None:
+            low, high = np.minimum(low, self.contents[0]), np.maximum(high, self.contents[1])
+        self.contents = low, high
+
+    def _updateArea(self, area):
+        if area != self.area:
+            self.area = area
+            self.areaItem.setVisible(area is not None)
+            if area is not None:
+                corners = np.array([[area[i >> axis & 1][axis] for axis in range(3)] for i in range(8)], dtype=np.float32)
+                edges = [(i, i | 1 << axis) for i in range(8) for axis in range(3) if not i >> axis & 1]
+                self.areaItem.setData(pos=corners[np.array(edges).flatten()])
+        self._updateLimits()
+
+    def _updateLimits(self):
+        """The limits of the view, in steps of BLOCK in X and Y"""
+        low, high = (limit.copy() for limit in self.contents)
+        if self.area is not None:
+            low, high = np.minimum(low, self.area[0]), np.maximum(high, self.area[1])
         low[:2] = np.floor((low[:2] - 10) / BLOCK) * BLOCK
         high[:2] = np.ceil((high[:2] + 10) / BLOCK) * BLOCK
         if self.low is not None:
-            low, high = np.minimum(low, self.low), np.maximum(high, self.high)
             if (low == self.low).all() and (high == self.high).all():
                 return
         self.low, self.high = low, high

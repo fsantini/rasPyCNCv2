@@ -26,6 +26,8 @@ STYLES = {  # name -> (legend, color)
     'home': ("homing", '#fb8c00'),
 }
 
+LIMITS_COLOR = '#c2185b'
+
 
 def segmentStyle(segment, workZ0):
     """The style name of a segment of GrblEmulator.toolpath_segments()"""
@@ -35,3 +37,10 @@ def segmentStyle(segment, workZ0):
     if kind == 0:
         return 'rapid'
     return 'cut' if min(segment[2], segment[5]) < workZ0 - 1e-6 else 'air'
+
+
+def workingArea(snapshot):
+    """The opposite corners of the volume between the limit switches, or None if they are disabled"""
+    if not snapshot['limits']:
+        return None
+    return tuple(-t for t in snapshot['travel']), (0.0, 0.0, 0.0)

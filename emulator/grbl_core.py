@@ -39,7 +39,11 @@ from collections import deque
 PLANNER_SIZE = 15
 LINE_BUFFER_SIZE = 80
 JOG_DECEL_TIME = 0.05  # s (machine time) the machine stays in the Jog state after a jog cancel
-# With homing enabled, the tool is here when the emulator starts (homed machine coordinates: the limit switches are at 0)
+# Working area (mm): X and Y as in the Grbl settings of a Shapeoko 2. Its Z travel is only about 54 mm: here there are
+# 60 mm above the default surface of the emulator window, and 10 mm below it
+DEFAULT_TRAVEL = (290.0, 290.0, 70.0)
+DEFAULT_SURFACE_Z = -60.0
+# Where the tool is when the emulator starts with homing (homed machine coordinates: the limit switches are at 0)
 HOMING_START = (-120.0, -80.0, -5.0)
 HOMING_CYCLES = ((2,), (0, 1))  # as in Grbl: first Z, then X and Y together
 
@@ -72,7 +76,7 @@ DEFAULT_SETTINGS = {
     0: 10, 1: 25, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 10: 1, 11: 0.010, 12: 0.002, 13: 0,
     20: 0, 21: 0, 22: 0, 23: 0, 24: 25.0, 25: 500.0, 26: 250, 27: 1.0, 30: 1000, 31: 0, 32: 0,
     100: 250.0, 101: 250.0, 102: 250.0, 110: 5000.0, 111: 5000.0, 112: 1000.0,
-    120: 100.0, 121: 100.0, 122: 50.0, 130: 300.0, 131: 200.0, 132: 80.0,
+    120: 100.0, 121: 100.0, 122: 50.0, 130: DEFAULT_TRAVEL[0], 131: DEFAULT_TRAVEL[1], 132: DEFAULT_TRAVEL[2],
 }
 
 SUPPORTED_G = {0, 1, 2, 3, 4, 10, 17, 18, 19, 20, 21, 28, 28.1, 30, 30.1, 38.2, 38.3, 38.4, 38.5, 40, 43.1, 49,
@@ -114,7 +118,8 @@ class Block:
 
 class GrblEmulator:
 
-    def __init__(self, version='1.1', homing=False, time_scale=1.0, report_wco=True, probe_surface=None):
+    def __init__(self, version='1.1', homing=False, time_scale=1.0, report_wco=True, probe_surface=None,
+                 travel=DEFAULT_TRAVEL, start=None):
         self.version = version
         self.time_scale = time_scale
         self.report_wco = report_wco
@@ -122,6 +127,7 @@ class GrblEmulator:
         self.probe_surface = probe_surface or (lambda x, y: -10.0)
         self.settings = dict(DEFAULT_SETTINGS)
         self.settings[22] = 1 if homing else 0
+        self.settings.update({130 + i: float(t) for i, t in enumerate(travel)})
         if version != '1.1':
             self.settings[10] = 3  # 0.9 reports both positions
         self.wcs = {name: [0.0, 0.0, 0.0] for name in WCS_NAMES}
@@ -131,9 +137,8 @@ class GrblEmulator:
         self.prbOk = 0
         self.mpos = [0.0, 0.0, 0.0]
         # Grbl doesn't know where the tool is when it starts: it reports 0 until the homing cycle. The physical position
-        # is mpos + frame. The frame is 0 after homing, and always if homing is disabled
-        self.frame = [0.0, 0.0, 0.0]
-        self._hasSwitches = False
+        # is mpos + frame. The frame is 0 after homing. `start` is the physical position at the beginning
+        self.frame = list(start or (HOMING_START if homing else (0.0, 0.0, 0.0)))
         self.estop = False  # the emergency stop button is pressed
 
         self._lock = threading.RLock()
@@ -258,6 +263,7 @@ class GrblEmulator:
                 'homing': self.settings.get(22, 0) == 1,
                 'estop': self.estop,
                 'limits': self.settings.get(21, 0) == 1,
+                'travel': tuple(self.settings[130 + i] for i in range(3)),  # the switches are at -travel and 0
             }
 
     # ------------------------------------------------------------------ state
@@ -266,14 +272,7 @@ class GrblEmulator:
         self.alarm = False
         self.alarmCode = None
         # the tool stays where it is, but Grbl forgets the position
-        hasSwitches = self.settings.get(22, 0) == 1
-        if not hasSwitches:
-            self.frame = [0.0, 0.0, 0.0]
-        elif self._hasSwitches:
-            self.frame = self._physical(self.mpos)
-        else:
-            self.frame = list(HOMING_START)
-        self._hasSwitches = hasSwitches
+        self.frame = self._physical(self.mpos)
         self.mpos = [0.0, 0.0, 0.0]
         self._resetVolatile()
         self._welcome()

@@ -28,14 +28,40 @@ def view(qtbot, emu):
     return v
 
 
+@pytest.mark.parametrize("homing", [True, False])
+def test_default_machine(monkeypatch, homing):
+    """The defaults of the command line: headroom above the surface, and a probe that works at the start"""
+    parsed = []
+    monkeypatch.setattr(grbl_emulator_gui, "runGui", parsed.append)
+    monkeypatch.setattr("sys.argv", ["emulator", "--homing" if homing else "--no-homing"])
+    grbl_emulator_gui.main()
+    emu, _ = grbl_emulator_gui.makeEmulator(parsed[0])
+    snap = emu.snapshot()
+    assert snap['travel'][:2] == (290, 290)
+    surface = emu.probe_surface(*snap['tool'][:2])
+    assert 0 - surface >= 60 and surface > -snap['travel'][2]
+    assert all(-t < p < 0 for t, p in zip(snap['travel'], snap['tool']))
+    emu.receive(b"$21=1\n$X\nG38.2 Z-20 F500\n")
+    emu.tick(10)
+    assert emu.snapshot()['tool'][2] == pytest.approx(surface) and emu.snapshot()['state'] == 'Idle'
+
+
+@pytest.mark.parametrize("probe_z", [-5, -500, 100])
+def test_start_is_inside_the_area(probe_z):
+    args = argparse.Namespace(grbl="1.1", homing=False, speed=1, probe_z=probe_z, area=(50, 40, 30))
+    emu, _ = grbl_emulator_gui.makeEmulator(args)
+    assert all(-t < p < 0 for t, p in zip((50, 40, 30), emu.snapshot()['tool']))
+
+
 def test_window_without_3d(qtbot, tmp_path):
-    args = argparse.Namespace(grbl="1.1", homing=True, speed=1, probe_z=-10, link=str(tmp_path / "tty"), no_3d=True)
+    args = argparse.Namespace(grbl="1.1", homing=True, speed=1, probe_z=-60, area=(200, 100, 90), link=str(tmp_path / "tty"), no_3d=True)
     window = grbl_emulator_gui.EmulatorWindow(args)
     qtbot.addWidget(window)
     window.show()
     window.emulator.receive(b"$H\n")
     qtbot.waitUntil(lambda: window.stateLabel.text() == "Home")
     assert window.view3d is None
+    assert window.emulator.snapshot()['travel'] == (200, 100, 90)
     window.limitsCheck.click()
     assert window.emulator.settings[21] == 1
     window.estopButton.click()
@@ -78,6 +104,42 @@ def test_3d_surface_follows_the_slope(view, emu):
     emu.probe_surface = lambda x, y: -30
     view.refresh()
     assert all(z == -30 for _, _, z in view.surfaceKey)
+
+
+def test_3d_working_area(view, emu):
+    assert not view.areaItem.visible()
+    low, high = view.low.copy(), view.high.copy()
+    emu.receive(b"$130=250\n$21=1\n")
+    view.refresh()
+    assert view.areaItem.visible()
+    pos = view.areaItem.pos
+    assert len(pos) == 24  # the 12 edges of a box
+    assert all((abs(a - b) > 0).sum() == 1 for a, b in zip(pos[::2], pos[1::2]))
+    assert tuple(pos.min(axis=0)) == (-250, -290, -70) and tuple(pos.max(axis=0)) == (0, 0, 0)
+    assert view.low[0] <= -250 and view.low[1] <= -290 and view.low[2] == -70  # all visible
+    emu.receive(b"$21=0\n")
+    view.refresh()
+    assert not view.areaItem.visible()
+    assert (view.low == low).all() and (view.high == high).all()
+
+
+def test_2d_working_area(qtbot, emu):
+    view = grbl_emulator_gui.ToolpathView(emu)
+    qtbot.addWidget(view)
+    view.show()
+    run_moves(emu, b"G0 X10\n")
+    view.refresh()
+    bounds = view.bounds
+    emu.receive(b"$21=1\n")
+    run_moves(emu, b"G0 X-10\n")
+    view.refresh()
+    view.grab()
+    assert view.area == ((-290, -290, -70), (0, 0, 0))
+    assert view.bounds[0] < -290 and view.bounds[2] < -290
+    assert len(view.segments) == 2  # the path is kept
+    emu.receive(b"$21=0\n")
+    view.refresh()
+    assert view.area is None and view.bounds[0] > -100 and view.bounds[1] == bounds[1]
 
 
 def test_3d_mouse(view, emu, qtbot):

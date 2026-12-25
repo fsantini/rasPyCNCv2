@@ -181,9 +181,9 @@ def test_homing_cycle_speed_and_order():
 
 def test_homing_direction_setting():
     emu, _ = homing_emulator()
-    emu.receive(b"$23=1\n$H\n")  # X switch at the negative end of the travel ($130 = 300)
+    emu.receive(b"$23=1\n$H\n")  # X switch at the negative end of the travel ($130 = 290)
     emu.tick(100)
-    assert emu.snapshot()['mpos'] == pytest.approx((-299, -1, -1))
+    assert emu.snapshot()['mpos'] == pytest.approx((-289, -1, -1))
 
 
 def test_power_cycle_keeps_the_tool_in_place():
@@ -272,9 +272,9 @@ def test_limit_switches():
     emu.receive(b"$X\nG0 X-5\n")  # moving away is possible
     emu.tick(10)
     assert "ALARM:1" not in sent and emu.snapshot()['tool'] == pytest.approx((-5, -2, -1))
-    emu.receive(b"$J=G91 X-1000 F5000\n")  # the switch at the other end ($130 = 300)
+    emu.receive(b"$J=G91 X-1000 F5000\n")  # the switch at the other end ($130 = 290)
     emu.tick(100)
-    assert "ALARM:1" in sent and emu.snapshot()['tool'] == pytest.approx((-300, -2, -1))
+    assert "ALARM:1" in sent and emu.snapshot()['tool'] == pytest.approx((-290, -2, -1))
     sent.clear()
     emu.receive(b"$H\n")  # the homing cycle doesn't trigger the alarm
     emu.tick(100)

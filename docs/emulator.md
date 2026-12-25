@@ -37,7 +37,7 @@ unplugs the joypad.
 
 | Option                                      | Meaning                                                          |
 |---------------------------------------------|------------------------------------------------------------------|
-| `--grbl`, `--no-homing`, `--speed`, `--probe-z` | Passed to the Grbl emulator, see [Command line options](#command-line-options). |
+| `--grbl`, `--no-homing`, `--speed`, `--area`, `--probe-z` | Passed to the Grbl emulator, see [Command line options](#command-line-options). |
 | `--no-3d`                                   | Only the 2D top view in the Grbl emulator.                       |
 | `--headless`                                | Run the Grbl emulator without its window.                        |
 | `--no-joypad`                               | Don't create a virtual joypad. A real one is used, if connected. |
@@ -89,7 +89,7 @@ whole program there.
 ## Command line options
 
     python3 emulator/grbl_emulator_gui.py [--link PATH] [--grbl {1.1,0.9}] [--no-homing] [--speed N]
-                                          [--probe-z Z] [--no-3d] [--headless [-v]]
+                                          [--area X Y Z] [--probe-z Z] [--no-3d] [--headless [-v]]
 
 | Option         | Default        | Meaning                                                                       |
 |----------------|----------------|-------------------------------------------------------------------------------|
@@ -97,13 +97,18 @@ whole program there.
 | `--grbl`       | `1.1`          | Emulated Grbl version. With `0.9` rasPyCNC uses its Grbl 0.9 code paths (G-code jogging, 0.9 status format). |
 | `--no-homing`  | homing on      | Disables homing (`$22=0`). By default homing is enabled: the board starts in alarm state and rasPyCNC asks to run the homing cycle. |
 | `--speed N`    | `1`            | Simulation speed factor: with `10`, a move that takes 10 s on a real machine takes 1 s. |
-| `--probe-z Z`  | `-10`          | Machine Z of the probe surface (see [Probe surface](#probe-surface)).         |
+| `--area X Y Z` | `290 290 70`   | Size of the working area in mm (the travel settings `$130`-`$132`). It extends from machine position 0 (top, right, back) in the negative direction. |
+| `--probe-z Z`  | `-60`          | Machine Z of the probe surface (see [Probe surface](#probe-surface)). The top of the working area is 0, so by default there are 60 mm above the surface and 10 mm below it. |
 | `--no-3d`      | off            | Show only the 2D top view.                                                    |
 | `--headless`   | off            | No window: the emulator runs until Ctrl-C or SIGTERM.                         |
 | `-v`           | off            | In headless mode, print the serial traffic to the terminal.                   |
 
+The default X and Y sizes are those of a Shapeoko 2. Its Z travel is shorter (about 54 mm). For its real size, use
+`--area 290 290 54 --probe-z -44`.
+
 Grbl always starts with machine position X0 Y0 Z0 and all work offsets at zero, like a real board that was
-just switched on.
+just switched on. The
+tool is really 10 mm above the probe surface, inside the working area.
 
 ## The window
 
@@ -193,8 +198,9 @@ is a plane, in machine coordinates:
 A probe move stops where it touches the plane, as with a real touch probe. If the move ends without touching, Grbl
 answers with a probe failure alarm (`ALARM:5` in Grbl 1.1, `ALARM: Probe fail` in 0.9). The fields are applied immediately.
 
-The machine starts at Z0 and the default surface is at Z −10. A Z probe therefore moves 10 mm down. This is within
-the default `PROBING_DISTANCE` of 20 mm in `pycnc_config.py`, so the probe succeeds.
+The coordinates are those after homing. The tool starts 10 mm above the surface, within the default `PROBING_DISTANCE`
+of 20 mm in `pycnc_config.py`, so a Z probe succeeds immediately. After homing the tool is at the top: move it down close to the
+surface before probing.
 
 **Testing the grid probe.** Set a slope, for example Slope X = 0.02 (the surface rises 0.2 mm every 10 mm along X).
 In rasPyCNC:
@@ -224,7 +230,7 @@ If the button is still pressed when rasPyCNC tries to home, it shows "Homing fai
 ### Homing
 
 With homing enabled, the limit switches are at machine position 0 (as usual for Grbl, at the positive end of X, Y and
-Z). At the start the tool is at X-120 Y-80 Z-5, but like a real board, Grbl doesn't know: it reports 0 and is locked.
+Z). With the default settings, the tool starts at X-116 Y-87 Z-50, but like a real board, Grbl doesn't know: it reports 0 and is locked.
 The views show the real position of the tool.
 
 `$H` runs the same cycle as Grbl, first for Z, then for X and Y together:
@@ -235,7 +241,7 @@ The views show the real position of the tool.
 4. pull off again.
 
 After each move there is a pause of `$26` (250 ms). X and Y each stop at their own switch. With the default settings, the
-first homing takes about 22 seconds at 1x. At the end the machine is at -1 (`-$27`) on each axis. `$23` moves switches to the
+first homing takes about 27 seconds at 1x. At the end the machine is at -1 (`-$27`) on each axis. `$23` moves switches to the
 negative end of the travel (`$130`-`$132`).
 
 After a power cycle the tool stays where it is, and Grbl forgets the position until the next homing. A reset during
@@ -244,9 +250,11 @@ homing gives `ALARM:6`.
 ### Limit switches
 
 With **Limit switches ($21)** checked, there are switches at both ends of each axis: at machine position 0 and at the end of
-the travel (`$130`-`$132`: X -300, Y -200, Z -80). A move that reaches one stops there with `ALARM:1`. After `$X` you can move
-away from the switch. Switches work with the real position of the tool, so use them with homing: with homing disabled the
-tool starts at 0, on the switches.
+the travel (`$130`-`$132`: by default X -290, Y -290, Z -70; see `--area`). A move that reaches one stops there with `ALARM:1`. After `$X` you can move
+away from the switch. The switches work with the real
+position of the tool, also before homing.
+
+The boundaries of this working area are shown in pink: a box in the 3D view, a dashed rectangle in the top view.
 
 If the box is not checked, the machine can travel anywhere. Homing works in both cases.
 

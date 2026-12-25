@@ -30,12 +30,13 @@ def run(monkeypatch, commands):
 
 
 def test_commands():
-    args = argparse.Namespace(grbl="0.9", homing=True, speed=5, probe_z=-3, headless=True, no_3d=True,
+    args = argparse.Namespace(grbl="0.9", homing=True, speed=5, probe_z=-3, area=(100, 90, 80), headless=True, no_3d=True,
                               no_joypad=False)
     commands = run_simulation.buildCommands(args, ["-f"], "/x/tty", "Pad")
     assert list(commands) == ["Grbl emulator", "joypad emulator", "rasPyCNC"]
     assert all(os.path.exists(c[1]) for c in commands.values())
     assert commands["Grbl emulator"][2:] == ["--link", "/x/tty", "--grbl", "0.9", "--speed", "5", "--probe-z", "-3",
+                                             "--area", "100", "90", "80",
                                              "--homing", "--no-3d", "--headless"]
     assert commands["joypad emulator"][2:] == ["--name", "Pad"]
     assert commands["rasPyCNC"][2:] == ["--port", "/x/tty", "--joypad", "Pad", "-f"]

@@ -21,6 +21,7 @@ Graphical Grbl emulator. It creates a pseudo terminal (by default linked to /tmp
 board, and shows the machine state, the tool path and the serial traffic.
 
     python3 emulator/grbl_emulator_gui.py [--link /tmp/ttyGRBL] [--grbl 1.1|0.9] [--no-homing] [--speed 5]
+                                          [--area X Y Z] [--probe-z Z]
     python3 raspyCNC.py -p /tmp/ttyGRBL
 
 With --headless, no window is opened (useful for automated tests or to run it on another machine via ssh).
@@ -35,21 +36,24 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from PySide6.QtCore import QPointF, Qt, QTimer  # noqa: E402
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer  # noqa: E402
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap  # noqa: E402
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGridLayout,  # noqa: E402
                                QGroupBox, QHBoxLayout, QLabel, QMainWindow, QPlainTextEdit, QPushButton,
                                QSpinBox, QSplitter, QVBoxLayout, QWidget)  # noqa: E402
 
-from emulator.grbl_core import GrblEmulator  # noqa: E402
+from emulator.grbl_core import DEFAULT_SURFACE_Z, DEFAULT_TRAVEL, GrblEmulator  # noqa: E402
 from emulator.pty_link import PtyLink  # noqa: E402
-from emulator.toolpath_style import STYLES, segmentStyle  # noqa: E402
+from emulator.toolpath_style import LIMITS_COLOR, STYLES, segmentStyle, workingArea  # noqa: E402
 
 SPEEDS = [1, 2, 5, 10, 20, 50]
 
 
 def makeEmulator(args):
-    emulator = GrblEmulator(version=args.grbl, homing=args.homing, time_scale=args.speed)
+    x, y, z = args.area
+    # the tool starts 10 mm above the surface (so that a probe works immediately), but between the limit switches
+    start = (-0.4 * x, -0.3 * y, min(-0.1 * z, max(-0.9 * z, args.probe_z + 10)))
+    emulator = GrblEmulator(version=args.grbl, homing=args.homing, time_scale=args.speed, travel=args.area, start=start)
     surface = {'z': args.probe_z, 'sx': 0.0, 'sy': 0.0}
     emulator.probe_surface = lambda x, y: surface['z'] + surface['sx'] * x + surface['sy'] * y
     return emulator, surface
@@ -90,6 +94,7 @@ class ToolpathView(QWidget):
         self.epoch = None
         self.bounds = None  # xmin, xmax, ymin, ymax
         self.pixmap = None
+        self.area = None  # between the limit switches, if they are enabled
         self.snapshot = emulator.snapshot()
 
     def refresh(self):
@@ -101,7 +106,14 @@ class ToolpathView(QWidget):
             self.bounds = None
             self.index = 0
             new, self.index, _ = self.emulator.toolpath_segments(0)
-        if new:
+        area = workingArea(self.snapshot)
+        if area != self.area:
+            self.area = area
+            self.segments.extend(new)
+            self.bounds = None
+            self._updateBounds(self.segments)
+            self._redraw()
+        elif new:
             self.segments.extend(new)
             if self._updateBounds(new) or self.pixmap is None:
                 self._redraw()
@@ -113,6 +125,9 @@ class ToolpathView(QWidget):
         pos = self.snapshot['tool']
         xs = [s[0] for s in segments] + [s[3] for s in segments] + [pos[0]]
         ys = [s[1] for s in segments] + [s[4] for s in segments] + [pos[1]]
+        if self.area is not None:
+            xs += [corner[0] for corner in self.area]
+            ys += [corner[1] for corner in self.area]
         b = (min(xs), max(xs), min(ys), max(ys))
         if self.bounds is not None and b[0] >= self.bounds[0] and b[1] <= self.bounds[1] and \
                 b[2] >= self.bounds[2] and b[3] <= self.bounds[3]:
@@ -195,6 +210,10 @@ class ToolpathView(QWidget):
             painter.fillRect(self.rect(), QColor('white'))
         tr, _ = self._transform()
         snap = self.snapshot
+        if self.area is not None:
+            low, high = self.area
+            painter.setPen(QPen(QColor(LIMITS_COLOR), 1.5, Qt.PenStyle.DashLine))
+            painter.drawRect(QRectF(tr(low[0], high[1]), tr(high[0], low[1])))
         # work origin
         o = tr(snap['origin'][0], snap['origin'][1])
         painter.setPen(QPen(QColor('#555555'), 1))
@@ -211,7 +230,8 @@ class ToolpathView(QWidget):
         # legend
         painter.setFont(QFont(painter.font().family(), 8))
         y = 14
-        for text, color in STYLES.values():
+        limits = [("limit switches", LIMITS_COLOR)] if self.area is not None else []
+        for text, color in list(STYLES.values()) + limits:
             painter.setPen(QPen(QColor(color), 3))
             painter.drawLine(QPointF(8, y - 4), QPointF(24, y - 4))
             painter.setPen(QColor('#333333'))
@@ -472,11 +492,16 @@ def main():
     parser.add_argument("--homing", action=argparse.BooleanOptionalAction, default=True,
                         help="homing ($22=1): the machine starts locked and must be homed")
     parser.add_argument("--speed", type=float, default=1, help="simulation speed factor")
-    parser.add_argument("--probe-z", type=float, default=-10.0, help="machine Z of the probe surface")
+    parser.add_argument("--area", type=float, nargs=3, metavar=("X", "Y", "Z"), default=DEFAULT_TRAVEL,
+                        help="size of the working area in mm ($130-$132). Default: %g %g %g" % DEFAULT_TRAVEL)
+    parser.add_argument("--probe-z", type=float, default=DEFAULT_SURFACE_Z,
+                        help="machine Z of the probe surface (the top of the working area is 0). Default: %(default)g")
     parser.add_argument("--no-3d", action="store_true", help="only the 2D top view (e.g. if OpenGL doesn't work)")
     parser.add_argument("--headless", action="store_true", help="no window")
     parser.add_argument("-v", "--verbose", action="store_true", help="print the serial traffic (headless mode)")
     args = parser.parse_args()
+    if min(args.area) <= 0:
+        parser.error("the sizes of --area must be positive")
     if args.headless:
         runHeadless(args)
         return 0
