@@ -218,8 +218,8 @@ The red button is the emergency stop button of the machine. It stays pressed unt
 Releasing the button doesn't restart anything: the machine must be homed or unlocked. In rasPyCNC, abort the job when
 the error is shown, release the button, then accept the reset and the homing cycle.
 
-If the button is still pressed when rasPyCNC tries to home, homing is refused and the jog screen is shown with the machine
-locked. The next jog shows the alarm error and offers a reset.
+If the button is still pressed when rasPyCNC tries to home, it shows "Homing failed". Release the button and choose
+**Retry**.
 
 ### Homing
 

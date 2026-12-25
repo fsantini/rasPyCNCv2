@@ -55,7 +55,12 @@ from PySide6.QtCore import QObject, Signal
 
 import pycnc_config
 from gcode.GCodeAnalyzer import GCodeAnalyzer
-from gcode.GrblErrors import GrblErrorDict
+from gcode.GrblErrors import GrblAlarmDict, GrblErrorDict
+
+
+class GrblHomingError(Exception):
+    """Grbl refused or interrupted a homing cycle, or refused to unlock. The text is Grbl's answer"""
+    pass
 
 
 class GrblConnectionError(Exception):
@@ -80,6 +85,9 @@ def grblErrorDescription(err):
         errno = int(m.group(1))
         if errno in GrblErrorDict:
             return GrblErrorDict[errno]
+    m = re.search(r'ALARM:\s*([0-9]+)', err)
+    if m is not None:
+        return GrblAlarmDict.get(int(m.group(1)))
     return None
 
 
@@ -383,16 +391,31 @@ class GrblWriter(QObject):
 
     def do_homing(self):
         """Runs the homing cycle. Returns the machine and work coordinates before homing, so that the caller can
-        decide to restore them with restore_coords"""
+        decide to restore them with restore_coords. Raises GrblHomingError if the cycle fails"""
         oldMachineCoords = self.analyzer.getMachineXYZ()
         oldWorkCoords = self.analyzer.getWorkXYZ()
 
-        self.do_command("$H")
+        self._check_homing(self.do_command("$H"))
         self.analyzer.Reset()
         self.analyzer.fastf = self.g0_feed
         self.sync_position()
         self.position_updated.emit(self.analyzer.getPosition())
         return oldMachineCoords, oldWorkCoords
+
+    def _check_homing(self, response):
+        lines = response.split('\n')
+        if lines[-1] == 'ok':
+            return
+        with self._lock:
+            # Grbl resets after an alarm: its welcome message must not be taken for the response to the next command
+            time.sleep(0.3)
+            self.serial.reset_input_buffer()
+        raise GrblHomingError(next((l for l in lines if l.startswith(('error', 'ALARM'))), response))
+
+    def unlock_after_homing(self):
+        """Unlocks Grbl after a failed homing cycle. Raises GrblHomingError if it is refused"""
+        self._check_homing(self.do_command("$X"))
+        self.update_position()
 
     def restore_coords(self, oldMachineCoords, oldWorkCoords):
         self.do_command("G90")

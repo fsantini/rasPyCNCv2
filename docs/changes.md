@@ -53,6 +53,8 @@ exactly this distance" (keyboard, Shuttle dial).
 - `read_response` compared a method object with 0: it never waited, and it fails in Python 3.
 - Several threads used the serial port without synchronisation.
 - A failed probe was never detected: the ALARM line was not part of the response.
+- A failed homing cycle was ignored: the jog screen was shown with Grbl still locked. Now the program asks whether to
+  retry, unlock or close.
 - Grid probing read the start position before the previous move had finished, so the stored heights depended
   on timing. The position display was also wrong after probing.
 - Grbl 1.1: stopping a jog sent `G4 P0` while Grbl was still in Jog state, which Grbl answers with error 9.

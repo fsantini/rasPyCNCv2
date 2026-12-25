@@ -122,6 +122,9 @@ After connecting:
 
 - **If homing is enabled** in Grbl (`$22=1`), the program asks to run the homing cycle. After a reconnection, it then
   offers to move back to the previous position.
+- **If homing fails** (e.g. a limit switch isn't found, or the emergency stop is pressed), the reason is shown. *Retry*
+  reconnects and starts homing again. *Unlock* continues without homing: the machine position is then unknown, so set
+  your work zero again and be careful with the limits of the machine. *Close* exits the program.
 - **If Grbl is in alarm state** (e.g. after an emergency stop), the program asks whether to unlock it (`$X`). Answer
   *No* if you want to check the machine first. In alarm state, Grbl refuses all moves.
 

@@ -28,7 +28,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QStackedWidget, QStyleF
 import pycnc_config
 from JogWidget.JogWidget import JogWidget
 from RunWidget.RunWidget import RunWidget
-from gcode.GrblWriter import GrblWriter, grblErrorDescription
+from gcode.GrblWriter import GrblHomingError, GrblWriter, grblErrorDescription
 from gcode.TaskWorker import TaskWorker
 from pyFileList.JoyFileList import JoyFileList
 from pyJoy.JoyEvdev import InputHub
@@ -57,6 +57,7 @@ class MainWindow(QStackedWidget):
         self.initialized = False
         self.connecting = False
         self.closing = False
+        self.positionLost = False  # homing failed: the coordinates are meaningless until the next homing
         self.paused = False
         self.errorDialogOpen = False
 
@@ -146,7 +147,7 @@ class MainWindow(QStackedWidget):
         if grbl.homing_required():
             QMessageBox.information(self, "Homing", "Press OK to start the homing cycle", QMessageBox.StandardButton.Ok)
             self.splash.setText("Homing...")
-            self.worker.submit(grbl.do_homing, on_done=self._homingDone, on_error=self._connectionFailed)
+            self.worker.submit(grbl.do_homing, on_done=self._homingDone, on_error=self._homingFailed)
         elif grbl.is_alarm():
             res = QMessageBox.question(self, "Alarm", "Grbl is in alarm state (e.g. after a stop during a job).\n"
                                                       "The machine position might be wrong. Unlock ($X)?",
@@ -161,7 +162,8 @@ class MainWindow(QStackedWidget):
 
     def _homingDone(self, oldCoords):
         oldMachineCoords, oldWorkCoords = oldCoords
-        if any(coord != 0 for coord in oldMachineCoords):
+        positionLost, self.positionLost = self.positionLost, False
+        if not positionLost and any(coord != 0 for coord in oldMachineCoords):
             res = QMessageBox.question(self, "Restore coords", "Move tool to previous position?",
                                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
             if res == QMessageBox.StandardButton.Yes:
@@ -170,6 +172,40 @@ class MainWindow(QStackedWidget):
                                    on_done=lambda _: self._connectionReady(), on_error=self._connectionFailed)
                 return
         self._connectionReady()
+
+    def _homingFailed(self, e):
+        if self.closing:
+            return
+        if not isinstance(e, GrblHomingError):
+            self._connectionFailed(e)
+            return
+        self.positionLost = True
+        self.splash.setText("Homing failed")
+        choice = self.askHomingFailed(str(e))
+        if self.closing:
+            return
+        if choice == 'retry':
+            self.splash.setText("Reconnecting...")
+            self.grblWriter.emergency_stop()
+            self._tryConnect()
+        elif choice == 'unlock':
+            self.worker.submit(self.grblWriter.unlock_after_homing, on_done=lambda _: self._connectionReady(),
+                               on_error=self._homingFailed)
+        else:
+            self.close()
+
+    def askHomingFailed(self, error):
+        """Returns 'retry', 'unlock' or 'close'"""
+        box = QMessageBox(QMessageBox.Icon.Critical, "Homing failed",
+                          "Homing failed: %s\n%s\n\nIf you unlock without homing, the machine position is unknown."
+                          % (error, grblErrorDescription(error) or ""), parent=self)
+        retry = box.addButton("Retry", QMessageBox.ButtonRole.AcceptRole)
+        unlock = box.addButton("Unlock", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton("Close", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(retry)
+        box.setEscapeButton(retry)
+        box.exec()
+        return {retry: 'retry', unlock: 'unlock'}.get(box.clickedButton(), 'close')
 
     def _connectionFailed(self, e):
         print("Connection failed:", e)

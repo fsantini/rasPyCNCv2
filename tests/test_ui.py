@@ -292,11 +292,97 @@ def test_homing_at_startup(qtbot, dialogs):
     emu.stop()
 
 
+class HomingWindow(MainWindow):
+    """Replaces the "Homing failed" dialog. Each time it is shown, the next function of `answers` gives the answer"""
+
+    def __init__(self, writer):
+        MainWindow.__init__(self, writer)
+        self.homingErrors = []
+        self.answers = []
+
+    def askHomingFailed(self, error):
+        self.homingErrors.append(error)
+        assert self.currentWidget() is self.splash  # not the jog screen
+        return self.answers.pop(0)() if self.answers else 'close'
+
+
+@pytest.fixture(params=['1.1', '0.9'])
+def homing(request, qtbot, dialogs):
+    emu = GrblEmulator(version=request.param, homing=True, time_scale=10)
+    emu.start()
+    window = HomingWindow(make_writer(emu))
+    qtbot.addWidget(window)
+    window.show()
+
+    def release(answer):
+        def f():
+            emu.emergency_stop(False)
+            return answer
+        return f
+
+    yield emu, window, release
+    window.close()
+    emu.stop()
+
+
+def test_homing_interrupted_and_retried(qtbot, homing, dialogs):
+    emu, window, release = homing
+    window.answers = [release('retry')]
+    window.start_app()
+    assert wait_until(lambda: emu.snapshot()['state'] == 'Home' and emu.snapshot()['tool'][0] > -100, qtbot=qtbot)
+    emu.emergency_stop(True)
+    assert wait_until(lambda: window.currentWidget() is window.jogWidget, timeout=15, qtbot=qtbot)
+    assert len(window.homingErrors) == 1 and window.homingErrors[0].startswith("ALARM")
+    assert emu.snapshot()['state'] == 'Idle' and emu.snapshot()['mpos'] == pytest.approx((-1, -1, -1))
+    # the coordinates before the homing were meaningless: the tool must not be moved there
+    assert "Restore coords" not in dialogs.titles()
+    assert joystick_jogs(qtbot, emu, window)
+
+
+def test_homing_refused_and_unlocked(qtbot, homing, dialogs):
+    emu, window, release = homing
+    emu.emergency_stop(True)
+    # the first unlock is refused too, because the button is still pressed: the program asks again
+    window.answers = [lambda: 'unlock', release('unlock')]
+    window.start_app()
+    assert wait_until(lambda: window.currentWidget() is window.jogWidget, qtbot=qtbot)
+    assert len(window.homingErrors) == 2
+    assert emu.snapshot()['state'] == 'Idle'
+    assert joystick_jogs(qtbot, emu, window)
+    # a later homing doesn't offer to go back to the unknown position either
+    window.resetGrbl("Resetting...")
+    assert wait_until(lambda: window.currentWidget() is window.jogWidget, timeout=15, qtbot=qtbot)
+    assert not window.positionLost and "Restore coords" not in dialogs.titles()
+
+
+def test_homing_failed_and_closed(qtbot, homing):
+    emu, window, _ = homing
+    emu.emergency_stop(True)
+    window.answers = [lambda: 'close']
+    window.start_app()
+    assert wait_until(lambda: window.closing, qtbot=qtbot)
+
+
+@pytest.mark.parametrize("button, answer", [("Retry", 'retry'), ("Unlock", 'unlock'), ("Close", 'close')])
+def test_homing_failed_dialog(qtbot, app, button, answer):
+    from PySide6.QtCore import QTimer
+    texts = []
+
+    def click():
+        box = app.findChild(QMessageBox)
+        texts.append(box.text())
+        next(b for b in box.buttons() if b.text() == button).click()
+
+    QTimer.singleShot(100, click)
+    assert app.askHomingFailed("ALARM:9") == answer
+    assert "limit switch was not found" in texts[0]
+
+
 def test_emergency_stop_button_during_job(qtbot, dialogs, gcodefile):
     """The button on the machine is pressed during a job. After releasing it, homing makes the machine usable again"""
     emu = GrblEmulator(version='1.1', homing=True, time_scale=30)
     emu.start()
-    window = MainWindow(make_writer(emu))
+    window = HomingWindow(make_writer(emu))
     qtbot.addWidget(window)
     window.start_app()
     assert wait_until(lambda: window.currentWidget() is window.jogWidget, qtbot=qtbot)
@@ -305,19 +391,22 @@ def test_emergency_stop_button_during_job(qtbot, dialogs, gcodefile):
     dialogs.answers["GCode error"] = SB.Abort
     window.jogWidget.RunButton.click()
     assert wait_until(lambda: window.runWidget.running and emu.snapshot()['state'] == 'Run', qtbot=qtbot)
+    tools = []
+
+    def answer():
+        tools.append(emu.snapshot()['tool'])
+        emu.time_scale = 30
+        emu.emergency_stop(False)
+        return 'retry'
+
+    window.answers = [answer]
     emu.emergency_stop(True)
     tool = emu.snapshot()['tool']
-    assert wait_until(lambda: "GCode error" in dialogs.titles(), qtbot=qtbot)
-    emu.time_scale = 30
-    # the program tries to home the machine, which is refused
-    assert wait_until(lambda: window.currentWidget() is window.jogWidget and not window.connecting, timeout=15, qtbot=qtbot)
-    assert emu.snapshot()['state'] == 'Alarm' and emu.snapshot()['tool'] == tool
-    emu.emergency_stop(False)
-    dialogs.answers["Grbl Error"] = SB.Yes  # perform reset
-    hat(HAT_X, -1)  # refused (alarm lock) -> dialog -> reset -> homing
-    hat(HAT_X, 0)
-    assert wait_until(lambda: "Grbl Error" in dialogs.titles(), qtbot=qtbot)
-    assert wait_until(lambda: emu.snapshot()['state'] == 'Idle' and not window.connecting, timeout=15, qtbot=qtbot)
+    # the job is aborted; the program tries to home the machine, which is refused until the button is released
+    assert wait_until(lambda: window.currentWidget() is window.jogWidget and not window.connecting, timeout=25, qtbot=qtbot)
+    assert "GCode error" in dialogs.titles()
+    assert window.homingErrors == ["error:13"] and tools == [tool]
+    assert emu.snapshot()['state'] == 'Idle'
     assert joystick_jogs(qtbot, emu, window)
     window.close()
     emu.stop()

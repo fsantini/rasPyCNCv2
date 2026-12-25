@@ -35,3 +35,11 @@ GrblErrorDict = {
     36: 	'There are unused, leftover G-code words that aren\'t used by any command in the block.',
     37: 	'The G43.1 dynamic tool length offset command cannot apply an offset to an axis other than its configured axis. The Grbl default axis is the Z-axis.'
 }
+
+# Alarms that can end the homing cycle (Grbl 1.1. Grbl 0.9 sends a text instead of the number)
+GrblAlarmDict = {
+    6: 'Grbl was reset during the homing cycle.',
+    7: 'The safety door was opened during the homing cycle.',
+    8: 'The limit switch was still pressed after the pull-off. Check the wiring or increase $27.',
+    9: 'The limit switch was not found within the search distance.',
+}
