@@ -73,6 +73,26 @@ def test_window_without_3d(qtbot, tmp_path):
     window.close()
 
 
+def test_fast_button(qtbot, tmp_path):
+    from PySide6.QtCore import QPoint, Qt
+    args = argparse.Namespace(grbl="1.1", homing=False, speed=3, probe_z=-60, area=(200, 100, 90), no_3d=True,
+                              link=str(tmp_path / "tty"))
+    window = grbl_emulator_gui.EmulatorWindow(args)
+    qtbot.addWidget(window)
+    window.show()
+    emu, button, left = window.emulator, window.fastButton, Qt.MouseButton.LeftButton
+    qtbot.mousePress(button, left)
+    assert emu.time_scale == 30
+    qtbot.mouseRelease(button, left)
+    assert emu.time_scale == 3
+    qtbot.mousePress(button, left)
+    window.speedCombo.setCurrentText("5x")  # changed while the button is pressed
+    assert emu.time_scale == 50
+    qtbot.mouseRelease(button, left, pos=QPoint(-50, -50))  # released outside the button
+    qtbot.waitUntil(lambda: emu.time_scale == 5)
+    window.close()
+
+
 def test_window_fits_next_to_the_others(qtbot, tmp_path):
     """Full HD at 125%: 1536x864, minus the panel, the title bar and the joypad window (about 520 wide)"""
     pytest.importorskip("pyqtgraph")

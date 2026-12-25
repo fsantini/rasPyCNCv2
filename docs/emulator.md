@@ -183,6 +183,7 @@ port. As on a real board powered by USB, the emulated Grbl restarts: positions a
 | Homing ($22)      | power cycle | If checked, the board starts locked in alarm state until homing (`$H`) or unlock (`$X`). |
 | WCO in status (1.1)       | immediately | Grbl 1.1 only sends the work offset (`WCO:`) in some of its status reports. Uncheck this to test that rasPyCNC also works when the status reports never contain it (it then queries `$#`). |
 | Speed                     | immediately | 1x (real time) to 50x.                                       |
+| **Hold to go 10x faster** | while pressed | The machine runs 10 times faster than the selected speed, e.g. to skip a long move. It returns to the selected speed when the button is released. |
 | **Power cycle**   |             | Restarts the board with the selected version and homing settings, like switching it off and on. Positions, offsets and the planner are lost. |
 
 At 50x, moves are very fast, and some things you would see on the screen at real speed (the progress bar, the jog

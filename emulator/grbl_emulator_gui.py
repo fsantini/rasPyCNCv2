@@ -48,6 +48,7 @@ from emulator.window_place import addPlaceArgument, placeWindow  # noqa: E402
 from emulator.toolpath_style import LIMITS_COLOR, STYLES, segmentStyle, workingArea  # noqa: E402
 
 SPEEDS = [1, 2, 5, 10, 20, 50]
+FAST_FACTOR = 10  # while the fast forward button is pressed
 
 
 def makeEmulator(args):
@@ -330,7 +331,12 @@ class EmulatorWindow(QMainWindow):
         self.speedCombo = QComboBox()
         self.speedCombo.addItems(["%dx" % s for s in SPEEDS])
         self.speedCombo.setCurrentText("%dx" % self.args.speed if self.args.speed in SPEEDS else "1x")
-        self.speedCombo.currentIndexChanged.connect(lambda i: setattr(self.emulator, 'time_scale', SPEEDS[i]))
+        self.speed = self.args.speed
+        self.speedCombo.currentIndexChanged.connect(self.speedSelected)
+        self.fastButton = QPushButton("Hold to go %dx faster" % FAST_FACTOR)
+        self.fastButton.setToolTip("The machine returns to the selected speed when the button is released")
+        self.fastButton.pressed.connect(self.applySpeed)
+        self.fastButton.released.connect(self.applySpeed)
         powerButton = QPushButton("Power cycle")
         powerButton.setToolTip("Restarts Grbl with the selected version and homing setting")
         powerButton.clicked.connect(self.powerCycle)
@@ -344,6 +350,7 @@ class EmulatorWindow(QMainWindow):
         grid.addWidget(self.limitsCheck, 1, 1)
         grid.addWidget(self.wcoCheck, 2, 0)
         grid.addWidget(powerButton, 2, 1)
+        grid.addWidget(self.fastButton, 3, 0, 1, 2)
         panel.addWidget(box)
 
         box = QGroupBox("Probe surface (machine coords)")
@@ -430,6 +437,13 @@ class EmulatorWindow(QMainWindow):
         layout.addLayout(panel)
         self.resize(980, 740)  # next to the other windows of run_simulation.py on a Full HD screen, also at 125%
 
+    def speedSelected(self, index):
+        self.speed = SPEEDS[index]
+        self.applySpeed()
+
+    def applySpeed(self):
+        self.emulator.time_scale = self.speed * (FAST_FACTOR if self.fastButton.isDown() else 1)
+
     def emergencyStop(self, pressed):
         self.emulator.emergency_stop(pressed)
         self.estopButton.setText("STOPPED - click to release" if pressed else "EMERGENCY STOP")
@@ -455,6 +469,7 @@ class EmulatorWindow(QMainWindow):
         self.emulator.power_cycle()
 
     def refresh(self):
+        self.applySpeed()  # Qt doesn't always signal a release outside the button
         lines = []
         while self.log:
             direction, line = self.log.popleft()
