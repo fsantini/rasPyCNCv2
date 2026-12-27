@@ -1,0 +1,28 @@
+[Unit]
+Description=rasPyCNC
+After=systemd-user-sessions.service getty@tty1.service plymouth-quit.service
+Conflicts=getty@tty1.service
+# if the program cannot run, show a login prompt instead of a black screen
+OnFailure=getty@tty1.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+# User= and WorkingDirectory= are set in raspycnc.service.d/user.conf
+Environment=RASPYCNC_CONFIG=/etc/raspycnc/config.json
+ExecStart=/usr/local/bin/raspycnc-launch
+ExecStopPost=+/usr/local/bin/raspycnc-after-exit
+Restart=on-failure
+# only show the login prompt after the last attempt
+RestartMode=direct
+RestartSec=3
+# the program draws on the first console
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+
+[Install]
+WantedBy=multi-user.target

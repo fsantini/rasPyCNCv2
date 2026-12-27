@@ -1,0 +1,171 @@
+#!/usr/bin/python3
+"""
+Updates rasPyCNC on the Raspberry Pi to the latest version on GitHub. The settings in /etc/raspycnc are kept.
+
+    sudo raspycnc-update                update, after asking for confirmation
+    sudo raspycnc-update --check        only tell if there is a new version
+    sudo raspycnc-update --rollback     go back to the version before the last update
+
+The new version is prepared and tried before the running program is touched. If it doesn't start, the old one is restored.
+"""
+import argparse
+import fcntl
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.request
+
+URL = "https://github.com/fsantini/rasPyCNCv2/archive/%s.tar.gz"
+BASE = "/opt/raspycnc"
+ETC = "/etc/raspycnc"
+SERVICE = "raspycnc.service"
+
+
+class UpdateError(Exception):
+    pass
+
+
+def run(*command, **options):
+    result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **options)
+    if result.returncode:
+        raise UpdateError("%s failed:\n%s" % (command[0], result.stdout.decode(errors="replace").strip()[-2000:]))
+    return result.stdout.decode(errors="replace")
+
+
+def version(app):
+    try:
+        with open(os.path.join(app, "VERSION")) as f:
+            return f.read().strip()
+    except OSError:
+        return "unknown"
+
+
+def download(branch, folder):
+    """Extracts the source code in the folder. Returns (its path, the commit)"""
+    archive = os.path.join(folder, "source.tar.gz")
+    try:
+        with urllib.request.urlopen(URL % branch, timeout=30) as response, open(archive, "wb") as f:
+            shutil.copyfileobj(response, f)
+        with tarfile.open(archive) as tar:
+            commit = tar.pax_headers.get("comment", "unknown")  # written by "git archive"
+            tar.extractall(folder, filter="data")
+    except (OSError, tarfile.TarError) as e:
+        raise UpdateError("Can't download the new version: %s" % e)
+    folders = [entry.path for entry in os.scandir(folder) if entry.is_dir()]
+    if len(folders) != 1 or not os.path.exists(os.path.join(folders[0], "pi_image", "builder.py")):
+        raise UpdateError("The version on GitHub doesn't support the Raspberry Pi image")
+    return folders[0], commit
+
+
+def prepare(source, commit, destination):
+    """Creates the program folder with the code of the new version, which knows its own files, and tries it"""
+    with open(os.path.join(ETC, "launch.conf")) as f:
+        resizable = json.load(f).get("resizable", False)
+    command = [sys.executable, "-m", "pi_image.builder"]
+    packages = run(*command, "packages", cwd=source).split()
+    installed = subprocess.run(["dpkg-query", "-W", "-f", "${Package} ${db:Status-Status}\n"] + packages,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.decode().splitlines()
+    missing = [name for name in packages if name + " installed" not in installed]
+    if missing:
+        print("Installing packages: " + " ".join(missing))
+        env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
+        run("apt-get", "update", env=env)
+        run("apt-get", "install", "-y", "--no-install-recommends", *missing, env=env)
+    run(*command, "app", destination, *(["--resizable"] if resizable else []), cwd=source)
+    with open(os.path.join(destination, "VERSION"), "w") as f:
+        f.write(commit + "\n")
+    run("chmod", "-R", "u+rwX,go+rX,go-w", destination)
+    # loads the program and its settings, without showing it or opening any device
+    env = dict(os.environ, RASPYCNC_CONFIG=os.path.join(ETC, "config.json"), QT_QPA_PLATFORM="offscreen")
+    run(sys.executable, "-c", "import raspyCNC, touch_calibration", cwd=destination, env=env)
+    run(sys.executable, "-m", "compileall", "-q", destination)
+
+
+def exchange(new, app, old):
+    shutil.rmtree(old, ignore_errors=True)
+    os.rename(app, old)
+    os.rename(new, app)
+
+
+def restart(wait=15):
+    """Returns True if the program runs, without having been restarted in the meantime"""
+    subprocess.call(["systemctl", "reset-failed", SERVICE])
+    if subprocess.call(["systemctl", "restart", SERVICE]):
+        return False
+    time.sleep(wait)
+    state = run("systemctl", "show", "-p", "ActiveState", "-p", "NRestarts", SERVICE).split()
+    return "ActiveState=active" in state and "NRestarts=0" in state
+
+
+def confirm(yes):
+    print("The program will be restarted. If a job is running, IT WILL BE INTERRUPTED: stop the machine first.")
+    if yes:
+        return
+    try:
+        answer = input("Continue? [y/N] ")
+    except EOFError:
+        answer = ""
+    if answer.strip().lower() not in ("y", "yes"):
+        raise UpdateError("Nothing was changed")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Update rasPyCNC from GitHub")
+    parser.add_argument("--check", action="store_true", help="only tell if there is a new version")
+    parser.add_argument("--rollback", action="store_true", help="go back to the version before the last update")
+    parser.add_argument("--force", action="store_true", help="install again, even if there is nothing new")
+    parser.add_argument("-y", "--yes", action="store_true", help="don't ask for confirmation")
+    parser.add_argument("--branch", default="main", help="branch, tag or commit to install (default: main)")
+    args = parser.parse_args()
+    if os.geteuid() != 0:
+        sys.exit("Use: sudo raspycnc-update")
+    os.umask(0o022)
+    app, old = os.path.join(BASE, "app"), os.path.join(BASE, "app.old")
+    lock = open("/run/raspycnc-update.lock", "w")
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise UpdateError("Another update is running")
+        with tempfile.TemporaryDirectory(prefix=".update-", dir=BASE) as folder:
+            if args.rollback:
+                if not os.path.isdir(old):
+                    raise UpdateError("There is no previous version")
+                new = os.path.join(folder, "app")
+                print("Going back from %s to %s" % (version(app), version(old)))
+                confirm(args.yes)
+                os.rename(old, new)
+            else:
+                source, commit = download(args.branch, folder)
+                print("Installed: %s\nOn GitHub: %s" % (version(app), commit))
+                if commit == version(app) and not args.force:
+                    print("rasPyCNC is up to date")
+                    return 0
+                if args.check:
+                    print("Install it with: sudo raspycnc-update")
+                    return 0
+                new = os.path.join(folder, "app")
+                prepare(source, commit, new)
+                confirm(args.yes)
+            exchange(new, app, old)
+            print("Restarting rasPyCNC...")
+            if not restart():
+                print("The program doesn't start: going back. See: journalctl -u raspycnc", file=sys.stderr)
+                os.rename(app, new)
+                os.rename(old, app)
+                restart(0)
+                raise UpdateError("The previous version was restored")
+    except (UpdateError, OSError) as e:
+        print("Error: %s" % e, file=sys.stderr)
+        return 1
+    print("Done: version %s is running" % version(app))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

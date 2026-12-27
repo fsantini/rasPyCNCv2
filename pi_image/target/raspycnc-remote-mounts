@@ -1,0 +1,15 @@
+#!/bin/bash
+# Mounts the remote folders, and keeps trying: the server may be switched on later than the Raspberry Pi.
+# Each line of /etc/raspycnc/remote-mounts is: type <tab> source <tab> folder <tab> options
+# With --once, tries once and exits.
+while :; do
+    while IFS=$'\t' read -r -u 3 type source folder options; do
+        [ -n "$type" ] || continue
+        # /proc/mounts: unlike "mountpoint", doesn't block if the server has disappeared
+        ! grep -qF " $folder " /proc/mounts || continue
+        mkdir -p "$folder"
+        timeout 60 mount -t "$type" -o "$options" "$source" "$folder" && echo "Mounted $source on $folder"
+    done 3< "${RASPYCNC_MOUNTS:-/etc/raspycnc/remote-mounts}"
+    [ "${1:-}" != --once ] || exit 0
+    sleep 30
+done

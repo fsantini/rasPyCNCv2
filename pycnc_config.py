@@ -1,3 +1,5 @@
+import os
+
 from PySide6.QtCore import Qt
 
 # GrblWriter
@@ -130,3 +132,23 @@ PROBING_SPACING = 10  # spacing in the probe grid
 
 # User interface
 UI_STYLE = 'Fusion'  # Qt style. The Qt4 'Plastique' style no longer exists in Qt6
+
+
+def _load_overrides(path):
+    """Replaces the settings above with those in a JSON file ({"NAME": value, ...}), e.g. written by the image wizard"""
+    import json
+    with open(path) as f:
+        overrides = json.load(f)
+    for name, value in overrides.items():
+        default = globals().get(name)
+        if not name.isupper() or default is None or callable(default):
+            raise ValueError("%s: unknown setting %s" % (path, name))
+        if isinstance(default, float) and type(value) is int:
+            value = float(value)
+        if type(value) is not type(default) and not (type(default) is int and type(value) is float):
+            raise ValueError("%s: %s must be of type %s" % (path, name, type(default).__name__))
+        globals()[name] = value
+
+
+if os.environ.get("RASPYCNC_CONFIG"):
+    _load_overrides(os.environ["RASPYCNC_CONFIG"])

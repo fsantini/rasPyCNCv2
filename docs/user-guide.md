@@ -22,6 +22,10 @@ with the joypad alone, so you don't need to touch the screen while the machine i
 
 You need:
 
+- the [ready-made image](raspberry-pi-image.md), which installs everything by itself: you can skip this section;
+
+or, to install it by hand:
+
 - a Raspberry Pi 3, 4 or 5 with the **64-bit** Raspberry Pi OS (any Linux PC works too);
 - Python 3.9 or newer;
 - PySide6 6.5 or newer, pyserial, evdev and psutil.
@@ -316,6 +320,11 @@ All these cases can be reproduced with the [emulator](emulator.md#faults-and-con
 ## Configuration reference
 
 All settings are in `pycnc_config.py`, a Python file. Changes are applied when the program is restarted.
+
+If the environment variable `RASPYCNC_CONFIG` contains the name of a JSON file, its settings replace those in
+`pycnc_config.py`, e.g. `{"MAX_FEED": 3000, "SERIAL_PATTERN": "/dev/ttyUSB*"}`. Key assignments (`KEY_*`) can't be set
+there. The program doesn't start if the file contains an unknown setting or a value of the wrong type. The
+[Raspberry Pi image](raspberry-pi-image.md) uses this for `/etc/raspycnc/config.json`.
 
 ### Connection
 

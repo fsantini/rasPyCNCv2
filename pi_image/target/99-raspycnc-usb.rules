@@ -1,0 +1,2 @@
+# Mount the partitions of USB sticks in /media/usb (see raspycnc-usb-mount)
+ACTION=="add", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{ID_FS_USAGE}=="filesystem", TAG+="systemd", ENV{SYSTEMD_WANTS}+="raspycnc-usb@%k.service"

@@ -22,6 +22,7 @@ See also the [developer guide](developer-guide.md#threading-model).
   (`JOY_AXIS_DEADZONE`). The multipliers are therefore 50 and 5, as in the pygame era.
 - New settings: `SERIAL_CONNECT_TIMEOUT` and `UI_STYLE`. The Qt4 "Plastique" style no longer exists, so the default
   is "Fusion".
+- A JSON file named in `RASPYCNC_CONFIG` can replace the settings (used by the Raspberry Pi image).
 
 ## Joggers
 

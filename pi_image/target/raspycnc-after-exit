@@ -1,0 +1,8 @@
+#!/bin/sh
+# Runs as root when rasPyCNC ends. Only acts if the user closed the program (not on "systemctl stop" or a crash).
+[ "${EXIT_CODE:-}" = exited ] && [ "${EXIT_STATUS:-}" = 0 ] || exit 0
+case "$(sed -n 's/.*"on_exit": *"\([a-z]*\)".*/\1/p' /etc/raspycnc/launch.conf)" in
+    poweroff) systemctl --no-block poweroff ;;
+    restart) systemctl --no-block restart raspycnc.service ;;
+    login) systemctl --no-block start getty@tty1.service ;;
+esac

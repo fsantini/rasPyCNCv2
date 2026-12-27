@@ -1,0 +1,10 @@
+[Unit]
+Description=USB stick %I
+BindsTo=dev-%i.device
+After=dev-%i.device
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/raspycnc-usb-mount mount %I
+ExecStop=/usr/local/bin/raspycnc-usb-mount unmount %I

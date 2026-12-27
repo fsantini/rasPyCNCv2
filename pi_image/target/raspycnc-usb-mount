@@ -1,0 +1,42 @@
+#!/bin/sh
+# raspycnc-usb-mount mount|unmount sda1
+set -eu
+DEV=/dev/$2
+STATE=/run/raspycnc-usb-$2
+
+if [ "$1" = unmount ]; then
+    [ -f "$STATE" ] || exit 0
+    dir=$(cat "$STATE")
+    umount -l "$dir" || true
+    rmdir "$dir" || true
+    rm -f "$STATE"
+    exit 0
+fi
+
+# the system itself may run from a USB drive: never touch what is already mounted or belongs to the system
+if findmnt -rn -S "$DEV" >/dev/null; then echo "$DEV is already mounted"; exit 0; fi
+uuid=$(lsblk -ndo UUID "$DEV")
+if [ -n "$uuid" ] && grep -q "^UUID=$uuid[[:space:]]" /etc/fstab; then echo "$DEV is in /etc/fstab"; exit 0; fi
+
+label=$(lsblk -ndo LABEL "$DEV" | tr -c 'A-Za-z0-9._\n-' _ | cut -c1-32)
+case "$label" in ''|.*) label=USB-$2 ;; esac
+dir=/media/usb/$label
+[ ! -e "$dir" ] || dir=$dir-$2
+mkdir -p "$dir"
+
+access=$(sed -n 's/.*"usb_options": *"\([a-z]*\)".*/\1/p' /etc/raspycnc/launch.conf)
+user=$(sed -n 's/^User=//p' /etc/systemd/system/raspycnc.service.d/user.conf)
+options=${access:-ro},nosuid,nodev,noexec,noatime
+type=$(lsblk -ndo FSTYPE "$DEV")
+case "$type" in
+    vfat|exfat) options=$options,uid=$user,gid=$user,iocharset=utf8 ;;
+    ntfs) type=ntfs3; options=$options,uid=$(id -u "$user"),gid=$(id -g "$user") ;;
+esac
+# mount only knows numeric ids for some filesystems
+options=$(printf %s "$options" | sed "s/uid=$user/uid=$(id -u "$user")/; s/gid=$user/gid=$(id -g "$user")/")
+if mount -t "$type" -o "$options" "$DEV" "$dir"; then
+    echo "$dir" > "$STATE"
+else
+    rmdir "$dir"
+    exit 1
+fi

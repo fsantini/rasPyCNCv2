@@ -1,0 +1,64 @@
+#!/usr/bin/python3
+"""Finds the framebuffer of the touchscreen, calibrates it the first time, and starts rasPyCNC on it."""
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+APP = "/opt/raspycnc/app"
+CALIBRATION = "/var/lib/raspycnc/touch-matrix"
+
+
+def framebuffers():
+    result = []
+    for path in sorted(glob.glob("/sys/class/graphics/fb[0-9]*")):
+        try:
+            with open(os.path.join(path, "name")) as f:
+                result.append((f.read().strip(), "/dev/" + os.path.basename(path)))
+        except OSError:
+            pass
+    return result
+
+
+def findFramebuffer(pattern, timeout=20.0, list_=framebuffers, sleep=time.sleep):
+    """The driver of the screen may be loaded after the start of this program: wait for it"""
+    waited = 0.0
+    while True:
+        available = list_()
+        for name, device in available:
+            if re.search(pattern, name, re.IGNORECASE):
+                return device
+        if waited >= timeout:
+            break
+        sleep(0.5)
+        waited += 0.5
+    print("No framebuffer matches %r, available: %s" % (pattern, available), file=sys.stderr)
+    return available[0][1] if available else None
+
+
+def main():
+    with open("/etc/raspycnc/launch.conf") as f:
+        conf = json.load(f)
+    device = findFramebuffer(conf["framebuffer"])
+    if device is None:
+        sys.exit("No screen found. Check the screen chosen for this image and /boot/firmware/config.txt")
+    env = dict(os.environ, QT_QPA_PLATFORM="linuxfb:fb=" + device, QT_QPA_FB_HIDECURSOR="1", PYTHONUNBUFFERED="1")
+    if conf["touch_matrix"]:
+        env["QT_QPA_LIBINPUT_TOUCH_MATRIX"] = conf["touch_matrix"]
+    if conf["calibrate"]:
+        if not os.path.exists(CALIBRATION):
+            plain = {k: v for k, v in env.items() if k != "QT_QPA_LIBINPUT_TOUCH_MATRIX"}
+            subprocess.call([sys.executable, os.path.join(APP, "touch_calibration.py"), CALIBRATION], env=plain)
+        try:
+            with open(CALIBRATION) as f:
+                env["QT_QPA_LIBINPUT_TOUCH_MATRIX"] = f.read().strip()
+        except OSError:
+            pass  # not calibrated: try again at the next start
+    os.execve(sys.executable, [sys.executable, os.path.join(APP, "raspyCNC.py"), "-f"], env)
+
+
+if __name__ == "__main__":
+    main()

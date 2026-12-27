@@ -14,6 +14,7 @@ serial port, so you can test everything without a CNC machine.
 | Document                                     | Contents                                                           |
 |----------------------------------------------|--------------------------------------------------------------------|
 | [User guide](docs/user-guide.md)             | Installation on the Raspberry Pi, starting the program, the screens, joypad/keypad/Shuttle controls, checking, probing, errors, and all configuration settings. |
+| [Raspberry Pi image](docs/raspberry-pi-image.md) | Wizard that creates an SD card image which installs and starts rasPyCNC by itself. |
 | [Grbl emulator](docs/emulator.md)            | How to use the G-code simulator to test the program: the window, faults, probe surface, headless mode, use in tests. |
 | [Developer guide](docs/developer-guide.md)   | Code layout, threading rules, Grbl protocol notes, tests, UI files, writing a jogger. |
 | [Changes](docs/changes.md)                   | Differences from the Python 2 version and the bugs fixed in the port. |
@@ -38,6 +39,10 @@ Test it against the emulator. Run the emulator in a second terminal:
 
     python3 emulator/grbl_emulator_gui.py
     python3 raspyCNC.py -p /tmp/ttyGRBL
+
+Create an SD card image for the Raspberry Pi with a graphical wizard (needs `sudo apt install mtools`):
+
+    python3 create_image.py
 
 Run it on the machine, fullscreen on the touchscreen:
 
