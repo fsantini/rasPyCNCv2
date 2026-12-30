@@ -357,12 +357,15 @@ there. The program doesn't start if the file contains an unknown setting or a va
 
 ### Joypad configuration
 
+The wizard of the [Raspberry Pi image](raspberry-pi-image.md#joypad) can find these settings: it asks you to press the
+buttons.
+
 The joypad is read through evdev. To see the names and codes your device sends, use `evtest`
 (`sudo apt install evtest`).
 
 | Setting             | Meaning                                                                                |
 |---------------------|----------------------------------------------------------------------------------------|
-| `JOY_IDENTIFIER`    | A part of the device name, e.g. `'Game Controller'`. The first input device whose name contains it is used. |
+| `JOY_IDENTIFIER`    | A part of the device name, e.g. `'Game Controller'`. A device with exactly this name is preferred, otherwise the first one whose name contains it is used. |
 | `JOY_BUTTONS`       | The evdev codes of the buttons, in order. The position in this list is the button number used below (from 0). |
 | `JOY_HATS`          | evdev codes of the hat axes: `[[hat0_x, hat0_y], ...]`.                                |
 | `JOY_AXES`          | evdev codes of the analog sticks: `[[stick0_x, stick0_y], [stick1_x, stick1_y]]`.      |

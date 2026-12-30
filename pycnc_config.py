@@ -147,6 +147,8 @@ def _load_overrides(path):
             value = float(value)
         if type(value) is not type(default) and not (type(default) is int and type(value) is float):
             raise ValueError("%s: %s must be of type %s" % (path, name, type(default).__name__))
+        if isinstance(value, dict):  # JSON has no tuples, and JOY_?AXIS_MAP needs them: (stick, axis), (hat, axis)
+            value = {k: [tuple(v) if isinstance(v, list) else v for v in values] for k, values in value.items()}
         globals()[name] = value
 
 

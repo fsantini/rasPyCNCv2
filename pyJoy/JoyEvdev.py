@@ -88,15 +88,23 @@ class InputDeviceReader(QThread):
         self._absinfo = {}
 
     def _findDevice(self):
+        """The device with exactly this name, otherwise the first one that contains it. Some joypads have more devices:
+        "Wireless Controller", "Wireless Controller Touchpad"..."""
+        found = None
         for path in evdev.list_devices():
             try:
                 dev = evdev.InputDevice(path)
             except OSError:
                 continue
-            if self.identifier in dev.name:
+            if dev.name.strip() == self.identifier.strip():
+                if found is not None:
+                    found.close()
                 return dev
-            dev.close()
-        return None
+            if found is None and self.identifier in dev.name:
+                found = dev
+            else:
+                dev.close()
+        return found
 
     def _openDevice(self):
         dev = self._findDevice()
@@ -324,6 +332,15 @@ class JoyEvdevUIEventGenerator(QObject, JoyEvdev):
             self.event_cancel.emit()
         elif btnCode == self.BUTTON_SELECT:
             self.event_select.emit()
+        else:
+            self.processDirectionButton(pycnc_config.JOY_BUTTONS.index(btnCode))
+
+    def processDirectionButton(self, number):
+        """The D-pad of some joypads consists of buttons, mapped to the X and Y movements"""
+        for config, positive, negative in ((pycnc_config.JOY_XAXIS_MAP, self.event_right, self.event_left),
+                                           (pycnc_config.JOY_YAXIS_MAP, self.event_up, self.event_down)):
+            if number in config['btns']:
+                (positive if config['btnsMult'][config['btns'].index(number)] > 0 else negative).emit()
 
     def processHat(self, hatCode, value):
         if hatCode in pycnc_config.JOY_XAXIS_MAP['hats']:

@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDia
 import pycnc_config
 from pi_image import settings as st
 from pi_image.builder import BuildError, Cancelled, build
+from pi_image.joypad_setup import JoypadDialog
 
 
 def passwordEdit():
@@ -455,12 +456,42 @@ class RaspycncPage(SettingsPage):
                 forms[option.group].addRow(option.label, widget)
             self.widgets[option.name] = widget
         self.content.addWidget(tabs)
+        self.joypad = {}  # the settings in st.JOYPAD_SETTINGS, if the joypad was set up
+        self.joypadStatus = hint("")
+        setup = QPushButton("Set up the joypad...")
+        setup.setToolTip("Connect the joypad to this computer, and press its buttons when asked")
+        setup.clicked.connect(self.setupJoypad)
+        self.joypadReset = QPushButton("Use the standard buttons")
+        self.joypadReset.clicked.connect(lambda: self.setJoypad({}))
+        row = QHBoxLayout()
+        row.addWidget(setup)
+        row.addWidget(self.joypadReset)
+        row.addStretch(1)
+        forms["Input devices"].addRow(row)
+        forms["Input devices"].addRow(self.joypadStatus)
         form = QFormLayout()
         self.onExit = combo(st.ON_EXIT)
         form.addRow("When the program is closed", self.onExit)
         self.content.addLayout(form)
 
+    def setupJoypad(self):
+        dialog = JoypadDialog(self)
+        if dialog.exec():
+            self.useJoypad(dialog.result_)
+
+    def useJoypad(self, result):
+        self.widgets["JOY_IDENTIFIER"].setText(result["JOY_IDENTIFIER"])
+        self.widgets["JOG_JOYPAD_ENABLED"].setChecked(True)
+        self.setJoypad({name: result[name] for name in st.JOYPAD_SETTINGS})
+
+    def setJoypad(self, joypad):
+        self.joypad = joypad
+        self.joypadReset.setEnabled(bool(joypad))
+        self.joypadStatus.setText("The buttons of your joypad are stored." if joypad else
+                                  "The standard buttons are used: they may be wrong for your joypad.")
+
     def load(self):
+        self.setJoypad({name: value for name, value in self.settings.raspycnc.items() if name in st.JOYPAD_SETTINGS})
         for name, widget in self.widgets.items():
             value = self.settings.raspycnc.get(name, getattr(pycnc_config, name))
             if isinstance(widget, QCheckBox):
@@ -474,7 +505,7 @@ class RaspycncPage(SettingsPage):
         select(self.onExit, self.settings.on_exit)
 
     def store(self):
-        values = {}
+        values = dict(self.joypad)
         for name, widget in self.widgets.items():
             if isinstance(widget, QCheckBox):
                 value = widget.isChecked()
@@ -554,12 +585,15 @@ class CreatePage(SettingsPage):
 
     def initializePage(self):
         s = self.settings
+        changed = sorted(name for name in s.raspycnc if name not in st.JOYPAD_SETTINGS)
+        if len(changed) < len(s.raspycnc):
+            changed.append("buttons of the joypad")
         lines = [st.MODELS[s.model].label + ", " + st.SCREENS[s.screen].label,
                  "User %s on %s, SSH %s" % (s.username, s.hostname, "on" if s.ssh else "off"),
                  ("WiFi " + s.wifi_ssid if s.wifi else "Network cable") + ", " +
                  ("address " + s.ip_address if s.static_ip else "automatic address (DHCP)"),
                  "Remote folders: " + (", ".join(share.name for share in s.shares) or "none"),
-                 "Changed rasPyCNC settings: " + (", ".join(sorted(s.raspycnc)) or "none")]
+                 "Changed rasPyCNC settings: " + (", ".join(changed) or "none")]
         self.summary.setText("\n".join(lines))
         self.done_ = False
         self.bar.setValue(0)

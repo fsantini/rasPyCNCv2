@@ -125,6 +125,12 @@ OPTIONS = [
 ]
 
 
+# written by the joypad setup (joypad_setup.py), in addition to JOY_IDENTIFIER
+JOYPAD_BUTTONS = ("BTN_ZERO", "BTN_ZEROZ", "BTN_HOME", "BTN_OK", "BTN_CANCEL", "BTN_SELECT")
+JOYPAD_MAPS = ("JOY_XAXIS_MAP", "JOY_YAXIS_MAP", "JOY_ZAXIS_MAP")
+JOYPAD_SETTINGS = ("JOY_BUTTONS", "JOY_HATS", "JOY_AXES") + JOYPAD_BUTTONS + JOYPAD_MAPS
+
+
 @dataclass
 class Share:
     kind: str = "smb"  # smb or nfs
@@ -324,6 +330,38 @@ def checkShares(s):
     return errors
 
 
+def _validJoypad(values):
+    def isInt(value):
+        return type(value) is int
+
+    def isPair(value):
+        return isinstance(value, (list, tuple)) and len(value) == 2 and all(map(isInt, value))
+
+    buttons, hats, axes = values["JOY_BUTTONS"], values["JOY_HATS"], values["JOY_AXES"]
+    if not isinstance(buttons, list) or not all(map(isInt, buttons)) or len(set(buttons)) != len(buttons):
+        return False
+    if not all(isinstance(pairs, list) and all(map(isPair, pairs)) for pairs in (hats, axes)):
+        return False
+    if not all(isInt(values[name]) and 0 <= values[name] < len(buttons) for name in JOYPAD_BUTTONS):
+        return False
+    for name in JOYPAD_MAPS:
+        config = values[name]
+        if not isinstance(config, dict) or set(config) != {"axes", "axesMult", "hats", "hatsMult", "btns", "btnsMult"}:
+            return False
+        if not all(isinstance(entry, list) for entry in config.values()):
+            return False
+        for kind in ("axes", "hats", "btns"):
+            multipliers = config[kind + "Mult"]
+            if len(multipliers) != len(config[kind]) or not all(type(m) in (int, float) for m in multipliers):
+                return False
+        for kind, pairs in (("axes", axes), ("hats", hats)):
+            if not all(isPair(ref) and 0 <= ref[0] < len(pairs) and ref[1] in (0, 1) for ref in config[kind]):
+                return False
+        if not all(isInt(number) and 0 <= number < len(buttons) for number in config["btns"]):
+            return False
+    return True
+
+
 def checkRaspycnc(s):
     import pycnc_config
     errors = []
@@ -342,8 +380,10 @@ def checkRaspycnc(s):
         elif option.minimum is not None and not option.minimum <= value <= option.maximum:
             errors.append("%s: must be between %g and %g" % (option.label, option.minimum, option.maximum))
     for name in s.raspycnc:
-        if name not in known:
+        if name not in known and name not in JOYPAD_SETTINGS:
             errors.append("Unknown setting of rasPyCNC: %s" % name)
+    if not _validJoypad({name: s.raspycnc.get(name, getattr(pycnc_config, name)) for name in JOYPAD_SETTINGS}):
+        errors.append("The buttons of the joypad are not valid: set up the joypad again")
     for low, high, text in (("MIN_FEED", "MAX_FEED", "X/Y"), ("MIN_FEED_Z", "MAX_FEED_Z", "Z")):
         if values[low] > values[high]:
             errors.append("The slowest %s jog must not be faster than the fastest" % text)

@@ -26,6 +26,21 @@ The wizard asks for:
 - **G-code files**: remote folders (Windows/Samba or NFS) to mount at startup, and whether USB sticks are writable;
 - **the settings of rasPyCNC**: serial port, input devices, speeds, probing, and what to do when the program is closed.
 
+### Joypad
+
+The buttons of joypads have different codes. In the page *rasPyCNC*, tab *Input devices*, click **Set up the joypad...**:
+
+1. Connect the joypad to this computer, with the cable or the USB receiver that you will use on the Raspberry Pi. Its name
+   is found automatically.
+2. A drawing shows what to press next: the directions of the D-pad and of the sticks, then a button for each function. The
+   button in the drawing is only a suggestion. *My joypad doesn't have it* skips a control, *Back* repeats the last one.
+3. Click *Use this joypad*.
+
+The settings are written to `/etc/raspycnc/config.json` in the image, where they replace those of `pycnc_config.py`. Your
+local `pycnc_config.py` is not changed. If the joypad has a mode switch (e.g. X/D), leave it in the same position. Analog
+triggers can't be used as buttons, unless the joypad also sends a button code for them. If the joypad isn't found, your
+user may need the permission to read it: `sudo usermod -aG input $USER`, then log in again.
+
 *Save the settings* writes them to a file, without the passwords. It can be opened again in the wizard, or used without
 it:
 
