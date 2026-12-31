@@ -19,7 +19,7 @@
 """
 Calibrates a resistive touchscreen: the user taps some crosses, and the transformation from the raw touch position to
 the screen is written to a file, in the format of Qt's QT_QPA_LIBINPUT_TOUCH_MATRIX. It also corrects swapped and
-mirrored axes. Must be started without a matrix.
+mirrored axes. Must be started without a matrix. It waits until the calibration is finished.
 
     python3 touch_calibration.py FILE
 """
@@ -27,14 +27,13 @@ mirrored axes. Must be started without a matrix.
 import os
 import sys
 
-from PySide6.QtCore import QPointF, Qt, QTimer
+from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QPainter, QPen
 from PySide6.QtWidgets import QApplication, QWidget
 
 TARGETS = [(0.12, 0.15), (0.88, 0.15), (0.88, 0.85), (0.12, 0.85)]  # fractions of the screen
 CHECK = (0.5, 0.3)  # tapped at the end to verify the result
 MAX_ERROR = 0.06
-TIMEOUT = 60  # seconds without a touch: give up, so that the program starts even if the touchscreen doesn't work
 
 
 def _solve3(m, v):
@@ -72,16 +71,12 @@ class CalibrationWidget(QWidget):
         QWidget.__init__(self, parent)
         self.path = path
         self.saved = False
-        self.timer = QTimer(self)
-        self.timer.setSingleShot(True)
-        self.timer.timeout.connect(self.close)
         self.restart("")
 
     def restart(self, message):
         self.message = message
         self.touched = []
         self.matrix = None
-        self.timer.start(TIMEOUT * 1000)
         self.update()
 
     def target(self):
@@ -92,7 +87,6 @@ class CalibrationWidget(QWidget):
         self.addTouch((pos.x() / self.width(), pos.y() / self.height()))
 
     def addTouch(self, point):
-        self.timer.start(TIMEOUT * 1000)
         if self.matrix:
             if error(self.matrix, point, CHECK) > MAX_ERROR:
                 self.restart("That didn't match. Please try again")

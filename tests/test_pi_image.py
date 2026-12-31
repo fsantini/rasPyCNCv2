@@ -339,6 +339,7 @@ def test_calibration(qtbot, tmp_path):
     path = tmp_path / "matrix"
     widget = module.CalibrationWidget(str(path))
     qtbot.addWidget(widget)
+    from PySide6.QtCore import QTimer
     widget.resize(480, 320)
 
     def touch(target):  # a screen with swapped axes, mirrored x and margins
@@ -349,6 +350,7 @@ def test_calibration(qtbot, tmp_path):
         widget.addTouch(wrong)
     assert widget.touched == [] and "try again" in widget.message
     for _ in range(4):
+    assert not widget.findChildren(QTimer)  # it waits for the user, without a time limit
         widget.addTouch(touch(widget.target()))
     widget.addTouch((0.1, 0.1))  # wrong check
     assert widget.matrix is None and not path.exists()

@@ -1,5 +1,14 @@
 #!/bin/sh
 # Calibrate the touchscreen again: sudo raspycnc-calibrate
-rm -f /var/lib/raspycnc/touch-matrix
-sed -i 's/"calibrate": false/"calibrate": true/' /etc/raspycnc/launch.conf
+# Start without calibration, e.g. if the touchscreen is broken: sudo raspycnc-calibrate --skip
+case "${1:-}" in
+"")
+    rm -f /var/lib/raspycnc/touch-matrix
+    sed -i 's/"calibrate": false/"calibrate": true/' /etc/raspycnc/launch.conf ;;
+--skip)
+    sed -i 's/"calibrate": true/"calibrate": false/' /etc/raspycnc/launch.conf ;;
+*)
+    echo "Usage: sudo raspycnc-calibrate [--skip]" >&2
+    exit 2 ;;
+esac
 exec systemctl restart raspycnc.service

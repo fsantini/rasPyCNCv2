@@ -51,12 +51,14 @@ def main():
     if conf["calibrate"]:
         if not os.path.exists(CALIBRATION):
             plain = {k: v for k, v in env.items() if k != "QT_QPA_LIBINPUT_TOUCH_MATRIX"}
-            subprocess.call([sys.executable, os.path.join(APP, "touch_calibration.py"), CALIBRATION], env=plain)
+            print("Calibrating the touchscreen: waiting for the user. To skip it: sudo raspycnc-calibrate --skip", flush=True)
+            status = subprocess.call([sys.executable, os.path.join(APP, "touch_calibration.py"), CALIBRATION], env=plain)
+            print("Calibration finished" if status == 0 else "The calibration failed (status %d)" % status, flush=True)
         try:
             with open(CALIBRATION) as f:
                 env["QT_QPA_LIBINPUT_TOUCH_MATRIX"] = f.read().strip()
         except OSError:
-            pass  # not calibrated: try again at the next start
+            pass  # the calibration crashed: try again at the next start
     os.execve(sys.executable, [sys.executable, os.path.join(APP, "raspyCNC.py"), "-f"], env)
 
 

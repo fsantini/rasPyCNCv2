@@ -71,8 +71,8 @@ You can also use another program, e.g. Raspberry Pi Imager: *Use custom*, withou
 1. [Write the image](#writing-the-sd-card) to an SD card (4 GB or more).
 2. Start the Raspberry Pi **with internet access**. DietPi updates itself, then rasPyCNC and its packages are installed.
    This can take a while, and the Raspberry Pi restarts by itself. Some SPI screens stay white or black until then.
-3. With a resistive touchscreen, tap the crosses to calibrate it. If nobody touches the screen for a minute, the
-   program starts anyway and asks again the next time.
+3. With a resistive touchscreen, tap the crosses to calibrate it. rasPyCNC only starts when the calibration is finished. If
+   the touchscreen doesn't work, skip it over SSH with `sudo raspycnc-calibrate --skip`.
 
 If the installation of rasPyCNC fails (e.g. the internet connection is lost), it is repeated at the next boot. If the
 setup of DietPi itself fails, it asks what to do on the screen: connect a keyboard, or log in with SSH. The logs are
