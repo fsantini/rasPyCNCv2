@@ -32,6 +32,7 @@ import pycnc_config
 from pi_image import settings as st
 from pi_image.builder import BuildError, Cancelled, build
 from pi_image.joypad_setup import JoypadDialog
+from pi_image.sd_card_dialog import WriteDialog
 
 
 def passwordEdit():
@@ -572,7 +573,11 @@ class CreatePage(SettingsPage):
         self.saveButton = QPushButton("Save the settings...")
         self.saveButton.setToolTip("To create the same image again. The passwords are not saved")
         self.saveButton.clicked.connect(self.save)
-        for button in (self.createButton, self.cancelButton, self.saveButton):
+        self.writeButton = QPushButton("Write to an SD card...")
+        self.writeButton.setEnabled(False)
+        self.writeButton.clicked.connect(self.write)
+        self.created = None  # path of the image
+        for button in (self.createButton, self.cancelButton, self.saveButton, self.writeButton):
             row.addWidget(button)
         row.addStretch(1)
         self.content.addLayout(row)
@@ -596,6 +601,7 @@ class CreatePage(SettingsPage):
                  "Changed rasPyCNC settings: " + (", ".join(changed) or "none")]
         self.summary.setText("\n".join(lines))
         self.done_ = False
+        self.writeButton.setEnabled(False)
         self.bar.setValue(0)
         self.status.setText("The DietPi image (about 200 MB) is downloaded the first time.")
 
@@ -625,6 +631,7 @@ class CreatePage(SettingsPage):
             return
         self.setRunning(True)
         self.done_ = False
+        self.created = path
         self.thread_ = BuildThread(self.settings, path, self)
         self.thread_.progress.connect(self.showProgress)
         self.thread_.failed.connect(self.buildFailed)
@@ -635,7 +642,11 @@ class CreatePage(SettingsPage):
         for widget in (self.createButton, self.saveButton, self.output, self.browseButton):
             widget.setEnabled(not running)
         self.cancelButton.setEnabled(running)
+        self.writeButton.setEnabled(False)
         self.wizard().button(QWizard.WizardButton.BackButton).setEnabled(not running)
+
+    def write(self):
+        WriteDialog(self.created, self).exec()
 
     def stop(self):
         if self.thread_ is not None:
@@ -663,10 +674,11 @@ class CreatePage(SettingsPage):
         self.bar.setRange(0, 100)
         self.bar.setValue(100)
         self.done_ = True
+        self.writeButton.setEnabled(True)
         self.completeChanged.emit()
         self.status.setText(
-            "Done. Write the file to an SD card, e.g. with Raspberry Pi Imager (choose \"Use custom\" and don't apply its "
-            "customization). At the first boot, the Raspberry Pi installs everything from the internet, which can take a "
+            "Done. Now write it to an SD card, with the button above or e.g. with Raspberry Pi Imager (choose \"Use "
+            "custom\" and don't apply its customization). At the first boot, the Raspberry Pi installs everything from the internet, which can take a "
             "while, and restarts by itself. Then rasPyCNC starts.\n"
             "The image contains your WiFi key and passwords: don't share it.")
 

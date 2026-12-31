@@ -497,9 +497,13 @@ def test_wizard(qtbot, tmp_path, monkeypatch):
     create.output.setText(str(tmp_path / "x.img"))
     create.createButton.click()
     qtbot.waitUntil(lambda: "no internet" in create.status.text())
-    assert not create.isComplete()
+    assert not create.isComplete() and not create.writeButton.isEnabled()
     create.createButton.click()
     qtbot.waitUntil(create.isComplete)
+    opened = []
+    monkeypatch.setattr(wz.WriteDialog, "exec", lambda dialog: opened.append(dialog.image))
+    create.writeButton.click()
+    assert opened == [str(tmp_path / "x.img")]
     assert built[1][0] == s and built[1][1].endswith("x.img")
 
 

@@ -21,6 +21,7 @@ Creates a Raspberry Pi image, based on DietPi, that installs and starts rasPyCNC
 
     python3 create_image.py                                      # graphical wizard
     python3 create_image.py --config my.json --output cnc.img    # without the wizard
+    python3 create_image.py --config my.json --output cnc.img --write-sd    # and then write it to an SD card
 
 The wizard can save its settings in a file for --config. Passwords are not saved: they are asked for, or read from the
 environment variables RASPYCNC_PASSWORD, RASPYCNC_WIFI_PASSWORD and RASPYCNC_SHARE_PASSWORD_1, _2...
@@ -29,6 +30,7 @@ environment variables RASPYCNC_PASSWORD, RASPYCNC_WIFI_PASSWORD and RASPYCNC_SHA
 import argparse
 import getpass
 import os
+import shlex
 import sys
 
 
@@ -68,7 +70,7 @@ def buildFromFile(config, output):
     except (BuildError, OSError, ValueError, TypeError) as e:
         print("\nError: %s" % e, file=sys.stderr)
         return 1
-    print("\nCreated %s. Write it to an SD card, e.g. with Raspberry Pi Imager" % output)
+    print("\nCreated %s. To write it to an SD card: python3 write_sd_card.py %s" % (output, shlex.quote(output)))
     return 0
 
 
@@ -76,11 +78,18 @@ def main():
     parser = argparse.ArgumentParser(description="Create a Raspberry Pi image with rasPyCNC")
     parser.add_argument("--config", help="settings saved by the wizard")
     parser.add_argument("--output", help="image to create, without starting the wizard (needs --config)")
+    parser.add_argument("--write-sd", action="store_true", help="then write the image to an SD card (needs --output)")
     args = parser.parse_args()
+    if args.write_sd and not args.output:
+        parser.error("--write-sd needs --output. In the wizard, use the button of the last page")
     if args.output:
         if not args.config:
             parser.error("--output needs --config")
-        return buildFromFile(args.config, args.output)
+        status = buildFromFile(args.config, args.output)
+        if status == 0 and args.write_sd:
+            import write_sd_card
+            status = write_sd_card.interactive(args.output, graphical=True)
+        return status
     from pi_image.wizard import runWizard
     return runWizard(args.config)
 

@@ -50,9 +50,25 @@ it:
 
 > The image contains a hash of your password, the WiFi key and the passwords of the remote folders. Don't share it.
 
+### Writing the SD card
+
+When the image is ready, click **Write to an SD card...**, choose the card (4 GB or more) and confirm. The administrator
+password is asked for in a window of the desktop (`pkexec`). The card is written, then read again and compared with the
+image. Without the wizard, add `--write-sd` to the command above, or write any image later:
+
+    python3 write_sd_card.py raspycnc.img                      # choose the card from a list
+    python3 write_sd_card.py raspycnc.img --device /dev/sdX
+    python3 write_sd_card.py --list                            # only show the cards
+
+Don't start it with `sudo`: it asks for the password by itself. **Everything on the card is lost.** Only USB disks and SD
+cards that the system doesn't use are offered, up to 256 GB (larger ones with `--large`). Check the size and the content
+shown in the list: USB sticks and small USB disks are offered too.
+
+You can also use another program, e.g. Raspberry Pi Imager: *Use custom*, without its customization.
+
 ## First boot
 
-1. Write the image to an SD card (4 GB or more), e.g. with Raspberry Pi Imager: *Use custom*, without its customization.
+1. [Write the image](#writing-the-sd-card) to an SD card (4 GB or more).
 2. Start the Raspberry Pi **with internet access**. DietPi updates itself, then rasPyCNC and its packages are installed.
    This can take a while, and the Raspberry Pi restarts by itself. Some SPI screens stay white or black until then.
 3. With a resistive touchscreen, tap the crosses to calibrate it. If nobody touches the screen for a minute, the

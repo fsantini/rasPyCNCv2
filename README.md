@@ -44,6 +44,10 @@ Create an SD card image for the Raspberry Pi with a graphical wizard (needs `sud
 
     python3 create_image.py
 
+The wizard can also write the image to the card. To do it later:
+
+    python3 write_sd_card.py raspycnc.img
+
 Run it on the machine, fullscreen on the touchscreen:
 
     python3 raspyCNC.py -f -platform linuxfb
