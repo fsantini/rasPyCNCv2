@@ -251,12 +251,20 @@ class GrblEmulator:
 
     def snapshot(self):
         with self._lock:
+            tool = self._tool(self.mpos)
+            wcs = self.wcs[self.modal['wcs']]
+            head = [t - f for t, f in zip(tool, self.frame)]
             return {
                 'state': self._stateName(),
                 'mpos': tuple(self.mpos),
                 'wpos': tuple(self._workPos(self.mpos)),
                 'wco': tuple(self._workOffset()),
-                'tool': tuple(self._tool(self.mpos)),  # physical positions, for drawing
+                # where the head really is, with the backlash, in machine and in work coordinates. The tool length offset
+                # is not included, because rasPyCNC uses it for the backlash compensation
+                'head': tuple(head),
+                'headWork': tuple(h - w - g for h, w, g in zip(head, wcs, self.g92)),
+                'surface': tool[2] - self.probe_surface(tool[0], tool[1]),  # height above the probe surface
+                'tool': tuple(tool),  # physical positions, for drawing
                 'origin': tuple(self._physical(self._workOffset())),
                 'feed': self.planner[0].feed if self.planner and self.planner[0].kind != 'dwell' else 0.0,
                 'spindle': self.spindle,
@@ -824,7 +832,7 @@ class GrblEmulator:
             wcs = self.wcs[self.modal['wcs']]
             for i, letter in enumerate('XYZ'):
                 if letter in values:
-                    self.g92[i] = self.planPos[i] - wcs[i] - values[letter] * conv
+                    self.g92[i] = self.planPos[i] - wcs[i] - values[letter] * conv - (self.tlo if i == 2 else 0)
             return 'ok'
         if 92.1 in gset:
             self.g92 = [0.0, 0.0, 0.0]
@@ -842,10 +850,14 @@ class GrblEmulator:
                 self._planMove(via, 0, motion=0)
             self._planMove(list(stored), 0, motion=0)
             return 'ok'
-        if 43.1 in gset and 'Z' in values:
-            self.tlo = values['Z'] * conv
-        if 49 in gset:
-            self.tlo = 0.0
+        if 43.1 in gset or 49 in gset:  # explicit axis commands: the Z word is not a movement
+            if gset & {0, 1, 2, 3, 38.2, 38.3, 38.4, 38.5}:
+                raise GrblError(24)
+            if 49 in gset:
+                self.tlo = 0.0
+            elif 'Z' in values:
+                self.tlo = values['Z'] * conv
+            return 'ok'
 
         # ---- motion
         if motion is not None and motion != 80:

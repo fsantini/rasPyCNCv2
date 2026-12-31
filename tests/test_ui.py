@@ -247,19 +247,56 @@ def test_check_gcode(qtbot, app, emu, tmp_path, dialogs):
     assert joystick_jogs(qtbot, emu, app)
 
 
+def open_probe(qtbot, app):
+    app.jogWidget.ProbeButton.click()
+    assert wait_until(lambda: app.currentWidget() is app.probeWidget, qtbot=qtbot)
+    return app.probeWidget
+
+
 def test_probing(qtbot, app, emu, gcodefile, dialogs):
     emu.time_scale = 500
     emu.probe_surface = lambda x, y: -5.0 + 0.01 * x
-    app.jogWidget.ZProbeButton.click()
-    assert app.jogWidget.busy
-    assert wait_until(lambda: not app.jogWidget.busy, timeout=20, qtbot=qtbot)
+    jog = app.jogWidget
+    assert not jog.GridCheck.isEnabled()
+    probe = open_probe(qtbot, app)
+    assert len(dialogs.calls) == 2  # safe Z, probe connected
+    assert joy().activeConsumer is probe.joy
+    assert not probe.GridProbeButton.isEnabled()  # no file
+    probe.ZProbeButton.click()
+    assert probe.busy and not probe.BackButton.isEnabled()
+    press(BTN[pycnc_config.BTN_CANCEL])  # refused while probing
+    assert wait_until(lambda: not probe.busy, timeout=20, qtbot=qtbot)
+    assert app.currentWidget() is probe
     assert emu.snapshot()['wpos'][2] == pytest.approx(5.0)  # back to the start height, Z=0 on the surface
+    press(BTN[pycnc_config.BTN_CANCEL])
+    assert wait_until(lambda: app.currentWidget() is jog, qtbot=qtbot)
+    assert joystick_jogs(qtbot, emu, app)
+
     load(qtbot, app, gcodefile)
-    app.jogWidget.GridProbeButton.click()
-    assert wait_until(lambda: not app.jogWidget.busy, timeout=60, qtbot=qtbot)
-    assert app.jogWidget.GridProbeButton.text() == "Clear Grid"
-    assert app.grblWriter.doZCompensation
+    open_probe(qtbot, app)
+    (x0, y0, _), (x1, y1, _) = jog.bBox
+    text = probe.gridLabel.text()
+    assert "X: %.1f to" % x0 in text and "Y: %.1f to" % y0 in text and "points" in text
+    probe.GridProbeButton.click()
+    assert wait_until(lambda: not probe.busy, timeout=60, qtbot=qtbot)
+    probe.BackButton.click()
+    assert jog.GridCheck.isEnabled() and jog.GridCheck.isChecked() and app.grblWriter.doZCompensation
+    jog.GridCheck.click()
+    assert wait_until(lambda: not jog.busy, qtbot=qtbot)
+    assert not app.grblWriter.doZCompensation and jog.GridCheck.isEnabled()  # it can be turned on again
+    jog.GridCheck.click()
+    assert wait_until(lambda: not jog.busy, qtbot=qtbot)
+    assert app.grblWriter.doZCompensation and jog.GridCheck.isChecked()
     assert "Error probing" not in dialogs.titles()
+    assert joystick_jogs(qtbot, emu, app)
+
+
+@pytest.mark.parametrize("question", [0, 1])
+def test_probing_refused(qtbot, app, emu, monkeypatch, question):
+    answers = [SB.Yes] * question + [SB.No]
+    monkeypatch.setattr("JogWidget.JogWidget.QMessageBox.warning", lambda *a, **k: answers.pop(0))
+    app.jogWidget.ProbeButton.click()
+    assert not answers and app.currentWidget() is app.jogWidget
     assert joystick_jogs(qtbot, emu, app)
 
 
@@ -267,15 +304,30 @@ def test_z_backlash(qtbot, app, emu, dialogs):
     emu.time_scale = 500
     emu.probe_surface = lambda x, y: -5.0
     emu.z_backlash = 0.15
-    app.jogWidget.BacklashButton.click()
-    assert app.jogWidget.busy and not app.jogWidget.BacklashButton.isEnabled()
-    assert wait_until(lambda: not app.jogWidget.busy, timeout=20, qtbot=qtbot)
+    jog = app.jogWidget
+    assert not jog.BacklashCheck.isEnabled()
+    probe = open_probe(qtbot, app)
+    probe.BacklashButton.click()
+    assert probe.busy and not probe.BacklashButton.isEnabled()
+    assert wait_until(lambda: not probe.busy, timeout=20, qtbot=qtbot)
     text = [c for c in dialogs.calls if c[1] == "Z backlash"][0][2]
     assert "Average backlash: 0.150 mm" in text and text.count("min 0.1") == 2 and text.count("max 0.1") == 2
-    assert emu.snapshot()['wpos'][2] == pytest.approx(0, abs=0.002)
+    assert "0.150" in probe.backlashLabel.text()
+    probe.BackButton.click()
+    assert jog.BacklashCheck.isEnabled() and not jog.BacklashCheck.isChecked()
+    jog.BacklashCheck.click()
+    assert wait_until(lambda: not jog.busy, qtbot=qtbot)
+    assert jog.BacklashCheck.isChecked() and app.grblWriter.doBacklashCompensation
+    jog.BacklashCheck.click()
+    assert wait_until(lambda: not jog.busy, qtbot=qtbot)
+    assert not jog.BacklashCheck.isChecked() and not app.grblWriter.doBacklashCompensation
+
     emu.z_backlash = 3.0
-    app.jogWidget.BacklashButton.click()
-    assert wait_until(lambda: "Error probing" in dialogs.titles() and not app.jogWidget.busy, timeout=20, qtbot=qtbot)
+    open_probe(qtbot, app)
+    probe.BacklashButton.click()
+    assert wait_until(lambda: "Error probing" in dialogs.titles() and not probe.busy, timeout=20, qtbot=qtbot)
+    if app.currentWidget() is probe:
+        probe.BackButton.click()
     assert joystick_jogs(qtbot, emu, app)
 
 
@@ -283,19 +335,22 @@ def test_position_shown_after_probing(qtbot, app, emu, gcodefile):
     """Grbl acknowledges the final move up when it starts: the position must be read when it is finished"""
     emu.probe_surface = lambda x, y: -5.0
     emu.time_scale = 1  # the move up takes 0.3 s
-    jog = app.jogWidget
+    jog, probe = app.jogWidget, app.probeWidget
     oldFeed, pycnc_config.PROBING_FEED = pycnc_config.PROBING_FEED, 1000
     try:
-        jog.ZProbeButton.click()
-        assert wait_until(lambda: not jog.busy, timeout=20, qtbot=qtbot)
+        open_probe(qtbot, app)
+        probe.ZProbeButton.click()
+        assert wait_until(lambda: not probe.busy, timeout=20, qtbot=qtbot)
         assert jog.zPosTxt.text() == "5.0"
         assert emu.snapshot()['wpos'][2] == pytest.approx(5.0)
+        probe.BackButton.click()
         emu.time_scale = 20
         load(qtbot, app, gcodefile)
         app.grblWriter.do_command("G0 Z15", wait=True)
+        open_probe(qtbot, app)
         emu.time_scale = 4
-        jog.GridProbeButton.click()
-        assert wait_until(lambda: not jog.busy, timeout=60, qtbot=qtbot)
+        probe.GridProbeButton.click()
+        assert wait_until(lambda: not probe.busy, timeout=60, qtbot=qtbot)
         assert float(jog.zPosTxt.text()) == pytest.approx(emu.snapshot()['wpos'][2], abs=0.06)
         assert emu.snapshot()['state'] == 'Idle' and emu.snapshot()['wpos'][2] == pytest.approx(15.0)
     finally:

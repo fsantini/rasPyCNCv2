@@ -152,6 +152,17 @@ def test_probe_away_with_backlash(host11):
     assert h.cmd("G38.4 Z1 F1000")[:2] == ["[PRB:0.000,0.000,1.000:0]", "ALARM:5"]
 
 
+def test_tool_length_offset(host11):
+    h, emu = host11
+    h.cmd("G0 Z5")
+    assert h.cmd("G43.1 Z1") == ["ok"]
+    h.cmd("G4 P0")
+    assert emu.snapshot()['mpos'][2] == pytest.approx(5) and emu.snapshot()['wpos'][2] == pytest.approx(4)
+    assert h.cmd("G43.1 Z1 G0 X1") == ["error:24"]
+    assert h.cmd("G49") == ["ok"]
+    assert emu.snapshot()['wpos'][2] == pytest.approx(5)
+
+
 def test_homing():
     emu = GrblEmulator(version='1.1', homing=True, time_scale=20)
     emu.start()

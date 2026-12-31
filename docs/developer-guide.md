@@ -28,7 +28,7 @@ The code must keep running on Raspberry Pi OS Bookworm, which has Python 3.11 an
 | `gcode/gcodeconv.py`     | Normalizes lines before sending (adds the modal G code to lines that are only coordinates). |
 | `gcode/JogHelper.py`     | Turns jog requests into Grbl commands: `JogHelper` (Grbl 0.9), `JogHelper1_1` (`$J=` jogging). |
 | `gcode/TaskWorker.py`    | The background thread for blocking Grbl operations.                            |
-| `JogWidget/`, `RunWidget/`, `pyFileList/` | The screens: Qt Designer files (`*.ui`), generated code (`*_ui.py`) and the widget classes. |
+| `JogWidget/`, `ProbeWidget/`, `RunWidget/`, `pyFileList/` | The screens: Qt Designer files (`*.ui`), generated code (`*_ui.py`) and the widget classes. |
 | `Joggers/`               | Input devices for jogging: keyboard, joypad, ShuttleXpress.                   |
 | `pyJoy/JoyEvdev.py`      | evdev input: device readers, `InputHub`, joypad navigation for the file list and run screens. |
 | `emulator/`              | The Grbl and joypad emulators (see [emulator.md](emulator.md)).                |
@@ -98,6 +98,16 @@ Things the code relies on (and the emulator reproduces):
 - **Resets.** A welcome message in the middle of a response means Grbl reset by itself; the writer restores the work
   coordinates.
 - **Alarms.** An alarm locks Grbl until `$X` or `$H`.
+- **Grid compensation.** `GrblWriter._compensatedMove` replaces a movement with the pieces calculated by
+  `gcode/GridCompensation.py` (arcs become shorter, helical arcs). The grid is tied to the machine coordinates of X and Y, and its
+  heights to the point where Z=0 was set. The Z of the analyzer is that of the file during a job, but the actual one after reading
+  the position from Grbl: `_convertZ` converts it. `tests/test_grid_compensation.py` measures the height above an uneven board.
+- **Backlash.** `GrblWriter._beforeZMove` runs before every line that moves Z, in jobs and while jogging. At a change of
+  direction it sends `G91 G0 Z±backlash`, then moves the work coordinates by the same amount with `G43.1` (volatile, unlike
+  `G10`, which writes to the EEPROM). The offset only depends on the last direction (0 after a move down, the backlash after a
+  move up), so errors don't add up. Probe moves only change the offset, without the `G0`. After the `G0`, a line without its
+  own G0–G3 gets it added, because the modal motion has changed. `tests/test_backlash.py` compares the tool with that of a
+  machine without backlash.
 
 ## Tests
 
@@ -114,6 +124,8 @@ answer. The real input devices are never opened (`InputHub.disableReaders = True
 |--------------------------|-------------------------------------------------------------------------------|
 | `test_gcode_analyzer.py` | Analyzer and converter: modal moves, units, G53, offsets, bounding box, time estimates, code suppression. |
 | `test_emulator.py`       | The emulator itself, so that it can be trusted by the other tests.           |
+| `test_backlash.py`       | Backlash compensation: the tool of a machine with backlash must move like that of a perfect one. |
+| `test_grid_compensation.py` | The tool must stay at the programmed height above an uneven board. |
 | `test_grbl_writer.py`    | Connection, commands, status in both formats, probing, grid probing, Z compensation, check mode, jogging on 0.9/1.1, concurrent access from several threads, emergency stop. |
 | `test_runner.py`         | Job streaming, pause/resume, the `@pause` host command, stop, line errors with Ignore/Abort. |
 | `test_joystick.py`       | Joypad and Shuttle event decoding, axis normalization, consumer activation order. |

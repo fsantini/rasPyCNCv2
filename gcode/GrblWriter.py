@@ -45,7 +45,9 @@
 #   GUI thread: use gcode.TaskWorker.
 
 import glob
+import json
 import math
+import os
 import re
 import threading
 import time
@@ -55,6 +57,7 @@ from PySide6.QtCore import QObject, Signal
 
 import pycnc_config
 from gcode.GCodeAnalyzer import GCodeAnalyzer
+from gcode.GridCompensation import Arc, Line, radiusCenter, splitPath
 from gcode.GrblErrors import GrblAlarmDict, GrblErrorDict
 
 
@@ -158,6 +161,11 @@ class ZCompensation:
 
         self.spacing = spacing
 
+        # The board doesn't move when the work zero is changed: work coordinates - machine coordinates when it was probed
+        self.offset = None  # (x, y), None: the present one
+        # height of the point where Z=0 was set, for each coordinate system (default: the first point of the grid)
+        self.references = {}
+
         if self.xrange[0] > self.xrange[1]: self.xrange = (self.xrange[1], self.xrange[0])
         if self.yrange[0] > self.yrange[1]: self.yrange = (self.yrange[1], self.yrange[0])
 
@@ -224,6 +232,31 @@ class ZCompensation:
 _prbRe = re.compile(r'\[PRB:([-.0-9]+),([-.0-9]+),([-.0-9]+):1\]')
 
 
+def _backlashFile():
+    folder = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+    return os.path.join(folder, "raspycnc", "backlash.json")
+
+
+def loadBacklash():
+    """The backlash measured in a previous session: (down to up, up to down), or None"""
+    try:
+        with open(_backlashFile()) as f:
+            data = json.load(f)
+        values = (float(data["up"]), float(data["down"]))
+        return values if all(abs(v) < 10 for v in values) else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def saveBacklash(backlash):
+    try:
+        os.makedirs(os.path.dirname(_backlashFile()), exist_ok=True)
+        with open(_backlashFile(), "w") as f:
+            json.dump({"up": backlash[0], "down": backlash[1]}, f)
+    except OSError as e:
+        print("Cannot store the backlash:", e)
+
+
 class BacklashResult:
     """up: the measurements (mm) when Z changes from down to up, down: from up to down"""
 
@@ -232,9 +265,38 @@ class BacklashResult:
         self.down = down
 
     @property
+    def averageUp(self):
+        return sum(self.up) / len(self.up)
+
+    @property
+    def averageDown(self):
+        return sum(self.down) / len(self.down)
+
+    @property
     def average(self):
         values = self.up + self.down
         return sum(values) / len(values)
+
+
+# for the backlash compensation
+_commentRe = re.compile(r'\(.*?\)|;.*')
+_zWordRe = re.compile(r'Z\s*([-+]?[\d.]+)', re.I)
+_motionRe = re.compile(r'G0*[0-3](?![\d.])', re.I)
+_axisWordRe = re.compile(r'[XYZIJKR]\s*[-+]?[\d.]', re.I)
+_axisCommandRe = re.compile(r'G(4|10|28|30|38|43|49|80|92)(?!\d)', re.I)
+_probeRe = re.compile(r'G38\.', re.I)
+_homeRe = re.compile(r'G(28|30)(?![\d.])', re.I)
+_coordinatesRe = re.compile(r'G(10|5[4-9]|92|43|49)(?!\d)', re.I)
+_toolLengthRe = re.compile(r'G43\.1(?!\d)', re.I)
+_coordinateSystemRe = re.compile(r'G5[4-9](?!\d)', re.I)
+_setZeroRe = re.compile(r'G(10|92)(?![\d.])', re.I)
+_endRe = re.compile(r'M0*(0|1|2|30)(?!\d)', re.I)  # executed after the movement of the line
+_codeRe = re.compile(r'[GM][^GM]*|^[^GM]+', re.I)
+_noToolLengthRe = re.compile(r'G49(?!\d)', re.I)
+
+
+def _failed(response):
+    return 'error' in response or 'ALARM' in response
 
 
 def defaultTransportFactory(path):
@@ -260,6 +322,26 @@ class GrblWriter(QObject):
         self.storedPos = None
         self.zCompensation = None
         self.doZCompensation = False
+        # With the grid compensation, the Z of the analyzer is that of the file, without compensation. After reading the
+        # position from Grbl it is the actual one
+        self._zIsActual = True
+        self._coordinateSystem = 'G54'
+        self._plane = 'G17'
+
+        # Backlash compensation. When Z changes direction, the motor first crosses the backlash with a G0, and the work
+        # coordinates are moved by the same amount with the tool length offset (G43.1): otherwise the next absolute
+        # Z would undo it. G43.1 isn't stored in the EEPROM. The offset is 0 when the last move was down, and the
+        # backlash when it was up, so that errors never add up.
+        self.backlash = loadBacklash()  # (down to up, up to down) in mm, or None
+        self.doBacklashCompensation = False
+        self.zDirection = 0  # of the last Z movement: +1, -1, or 0 if unknown
+        self._backlashOffset = 0.0  # the offset that Grbl has now
+        self._motion = 0  # last motion mode (G0, G1, G2, G3), None if it is another one
+        self._toolLength = 0.0  # G43.1 of the gcode file, to which the offset is added
+        self._extremeZ = None  # work Z of the furthest point reached in the current direction
+        self._currentZ = None
+        self._pendingError = None  # error of a blocking command in do_command_nonblock, for ack_received
+
         self.restoreWorkCoords = False
         self.checkMode = False
         self.resetting = False
@@ -320,6 +402,7 @@ class GrblWriter(QObject):
     def open(self):
         with self._lock:
             self.waitAck = 0
+            self._pendingError = None
             if self.serialPattern.startswith('emulator:'):
                 grbl_paths = [self.serialPattern]  # in-process emulator (dummy mode, tests)
             else:
@@ -345,10 +428,12 @@ class GrblWriter(QObject):
                     grblLine = self._readline()
                 time.sleep(0.3)  # let Grbl send the rest of its startup messages
                 self.serial.reset_input_buffer()
+                self._grblWasReset()
                 self.load_config(grblLine)
                 self.analyzer.Reset()
                 self.analyzer.fastf = self.g0_feed
                 self.sync_position()
+                self._refreshOffset()
             except Exception as e:
                 print("Could not connect to Grbl:", e)
                 self._close_port()
@@ -408,10 +493,13 @@ class GrblWriter(QObject):
     def do_homing(self):
         """Runs the homing cycle. Returns the machine and work coordinates before homing, so that the caller can
         decide to restore them with restore_coords. Raises GrblHomingError if the cycle fails"""
-        oldMachineCoords = self.analyzer.getMachineXYZ()
+        x, y, z = self.analyzer.getMachineXYZ()
+        oldMachineCoords = (x, y, z - self._backlashOffset)  # of the tool: it will be reached from above
         oldWorkCoords = self.analyzer.getWorkXYZ()
 
         self._check_homing(self.do_command("$H"))
+        self.zDirection = 0
+        self._applyOffset(False)
         self.analyzer.Reset()
         self.analyzer.fastf = self.g0_feed
         self.sync_position()
@@ -451,7 +539,9 @@ class GrblWriter(QObject):
                     # leaving check mode performs a soft reset in Grbl: wait for the welcome message
                     time.sleep(0.5)
                     self.serial.reset_input_buffer()
+                    self._grblWasReset()
                     self.sync_position()
+                    self._refreshOffset()
 
     def check_gcode_line(self, line):
         line = suppressAllInvalidGCodes(line.strip())
@@ -502,6 +592,8 @@ class GrblWriter(QObject):
                 if line.startswith("Grbl"):
                     if not ignoreInitialize:
                         # a spontaneous reset is detected: restore work coordinates
+                        self._grblWasReset()
+                        self._applyOffset(False)
                         self.do_command("G10 P0 L20 X%.4f Y%.4f Z%.4f" % (self.analyzer.x, self.analyzer.y, self.analyzer.z))
                         break
                     continue
@@ -515,35 +607,410 @@ class GrblWriter(QObject):
 
         return '\n'.join(result)
 
-    def _send_other_codes(self):
-        # sends the non-movement codes of a gcode line whose movement is going to be rewritten
-        other = self.analyzer.lastNonMovementCodes.strip()
-        if other:
-            self._write(other + '\n')
-            self.read_response()
+    # ---- backlash compensation
 
-    def do_compensated_move(self, lastMoveCommand):
-        response = ""
-        self._send_other_codes()
-        if lastMoveCommand.isArc():  # arcs don't have a z movement: add one in the end
-            lastMoveCommand.z += self.zCompensation.getZValue(lastMoveCommand.x, lastMoveCommand.y)
-            self._write(lastMoveCommand.getCommand() + '\n')
-            self.read_response()  # wait for previous command to be acknowledged
-            self._write("G1 Z%.4f\n" % lastMoveCommand.z)
-            response = self.read_response()
-        else:
-            for splitted_cmd in lastMoveCommand.splitMovement(self.zCompensation.spacing):
-                splitted_cmd.z += self.zCompensation.getZValue(splitted_cmd.x, splitted_cmd.y)
-                self._write(splitted_cmd.getCommand() + '\n')
-                response = self.read_response()
+    MIN_REVERSAL = 0.001  # mm: smaller Z movements (rounding) are not a change of direction
+
+    def _transaction(self, line):
+        self._write(line + '\n')
+        return self.read_response()
+
+    def _neededOffset(self):
+        if not self.doBacklashCompensation or self.backlash is None or self.zDirection <= 0:
+            return 0.0
+        # The two directions cross the same gap. With two different values, the tool would drift away by their
+        # difference at each cycle: use the average for both
+        return round(max(0.0, sum(self.backlash) / 2), 4)
+
+    def _applyOffset(self, moveMotor):
+        """Gives Grbl the offset for the current direction. moveMotor: cross the backlash too; otherwise the slack is
+        already on the right side, and only the coordinates change. Returns the response"""
+        needed = self._neededOffset()
+        delta = needed - self._backlashOffset
+        if abs(delta) < 1e-6:
+            return "ok"
+        if moveMotor:
+            response = self._transaction("G21 G91 G0 Z%.4f" % delta)
+            if _failed(response):
+                if 'ALARM' not in response:
+                    self._transaction("G91" if self.analyzer.relative else "G90")
+                return response
+        response = self._transaction("G21 %s G43.1 Z%.4f" % ("G91" if self.analyzer.relative else "G90",
+                                                            self._toolLength + needed))
+        if _failed(response):
+            return response
+        if not self.analyzer.metric:
+            self._transaction("G20")
+        self._backlashOffset = needed
+        self.analyzer.zOffset -= delta
+        if not moveMotor and self._extremeZ is not None:
+            self._extremeZ -= delta
+            self._currentZ -= delta
+        return "ok"
+
+    def _relabelZ(self):
+        """Applies the offset when nothing moves: the work Z of the current position changes"""
+        old = self._backlashOffset
+        response = self._applyOffset(False)
+        self.analyzer.z -= self._backlashOffset - old
         return response
 
-    def _useZCompensation(self, lastMoveCommand):
-        return (self.doZCompensation and
-                self.zCompensation is not None and
-                not self.analyzer.relative and  # z compensation only works in absolute coords
-                self.analyzer.metric and  # ... and in metric units
-                lastMoveCommand is not None)
+    def _setZ(self, z):
+        self._currentZ = self._extremeZ = z
+
+    def _stoppedAt(self, status):
+        """The position was read from Grbl. While moving, it isn't the end of the last move"""
+        if status['state'] not in ('Run', 'Jog', 'Home', 'Queue', 'Hold'):
+            self._setZ(self.analyzer.z)
+
+    def _grblWasReset(self):
+        """A reset clears the tool length offset"""
+        self.analyzer.zOffset += self._backlashOffset
+        self._backlashOffset = self._toolLength = 0.0
+        self._motion = 0
+        self._coordinateSystem = 'G54'
+        self._plane = 'G17'
+        self._setZ(None)
+
+    def _knowZ(self, analyzerZ):
+        if self._currentZ is None:
+            work = None
+            if self.doBacklashCompensation:
+                self._transaction("G4 P0")  # wait until the machine stops
+                work = self.get_status(True)[1]
+            self._setZ(work['position'][2] if work is not None else analyzerZ)
+
+    def _beforeZMove(self, target, relative=False, machineCoords=False):
+        """Called before a move to the work position target. Returns (response, True if a G0 was sent)"""
+        reference = self._extremeZ
+        distance = target - reference
+        direction = 0
+        if self.zDirection == 0:
+            if abs(distance) > self.MIN_REVERSAL:
+                direction = 1 if distance > 0 else -1
+        elif distance * self.zDirection >= 0:
+            direction = self.zDirection
+        elif abs(distance) > self.MIN_REVERSAL:
+            direction = -self.zDirection
+
+        reversal = direction != 0 and self.zDirection == -direction
+        if direction != 0:
+            self.zDirection = direction
+        old = self._backlashOffset
+        response = self._applyOffset(reversal)
+        if _failed(response):
+            return response, reversal
+        shift = self._backlashOffset - old
+        if machineCoords or (relative and not reversal):  # the end of the move has another work Z now
+            target -= shift
+            self.analyzer.z -= shift
+        self._currentZ = target
+        if direction != 0:
+            self._extremeZ = target
+        return "ok", reversal and shift != 0
+
+    # ---- grid compensation
+
+    def _gridZ(self, x, y):
+        """Height of the surface at a work position, relative to the point where Z=0 was set"""
+        grid = self.zCompensation
+        if grid.offset is None:
+            grid.offset = (self.analyzer.xOffset, self.analyzer.yOffset)
+        z = grid.getZValue(x - self.analyzer.xOffset + grid.offset[0], y - self.analyzer.yOffset + grid.offset[1])
+        return z - grid.references.get(self._coordinateSystem, 0.0)
+
+    def _convertZ(self, actual):
+        """Converts the Z of the analyzer to the actual one, or to that of the file"""
+        if self.zCompensation is not None and actual != self._zIsActual:
+            z = self._gridZ(self.analyzer.x, self.analyzer.y)
+            self.analyzer.z += z if actual else -z
+        self._zIsActual = actual
+
+    def _zeroWasSet(self, code):
+        """Z=0 was set here: from now on, the compensation is relative to this point"""
+        system = self._coordinateSystem
+        number = re.search(r'P\s*([1-6])', code, re.I)
+        if number and not re.search('G92', code, re.I):
+            system = 'G%d' % (53 + int(number.group(1)))
+        grid = self.zCompensation
+        self._zIsActual = True
+        grid.references[system] = (self._gridZ(self.analyzer.x, self.analyzer.y) +
+                                   grid.references.get(self._coordinateSystem, 0.0))
+
+    def _useZCompensation(self, code, relative, nonblock):
+        """Not for the machine coordinates, and not for relative moves outside a job, which are used for jogging"""
+        return (self.doZCompensation and self.zCompensation is not None and 'G53' not in code.upper() and
+                (nonblock or not relative))
+
+    def _compensatedMove(self, command, code):
+        """The lines to send for a movement that must follow the surface, as (line, final work Z or None)"""
+        analyzer = self.analyzer
+        move = analyzer.lastMovementGCode
+        conv = 1.0 if analyzer.metric else 25.4
+        start = (analyzer.lastX, analyzer.lastY, analyzer.lastZ)
+        end = (analyzer.x, analyzer.y, analyzer.z)
+
+        center = None
+        if move.isArc():
+            if self._plane != 'G17':
+                # vertical arc: move it as it is to the height of its start
+                shift = self._gridZ(start[0], start[1])
+                if not analyzer.relative:
+                    command = _zWordRe.sub("Z%.5f" % ((end[2] + shift) / conv), code)
+                return [(command, end[2] + shift if _zWordRe.search(code) else None)]
+            radius = re.search(r'R\s*([-+]?[\d.]+)', code, re.I)
+            if radius:
+                center = radiusCenter(start, end, float(radius.group(1)) * conv, move.g == 2)
+            elif move.i or move.j:
+                center = (start[0] + move.i * conv, start[1] + move.j * conv)
+            if center is None:
+                return [(command, None)]  # wrong: Grbl will refuse it
+            path = Arc(start, end, center, move.g == 2)
+        else:
+            path = Line(start, end)
+
+        grid = self.zCompensation
+        self._gridZ(start[0], start[1])  # defines grid.offset
+        dx, dy = analyzer.xOffset - grid.offset[0], analyzer.yOffset - grid.offset[1]
+        points = splitPath(path, self._gridZ, [x + dx for x in grid.xPoints], [y + dy for y in grid.yPoints])
+
+        before, after = [], []
+        for other in _codeRe.findall(analyzer.lastNonMovementCodes):
+            if other.strip():
+                (after if _endRe.match(other) else before).append(other.strip())
+        lines = [(' '.join(before), None)] if before else []
+
+        words = " F%.4f" % move.f if move.f is not None else ""
+        speed = re.search(r'S\s*[\d.]+', code, re.I)
+        if speed and not re.search(r'S\s*[\d.]', analyzer.lastNonMovementCodes, re.I):
+            words += " " + speed.group(0)
+        decimals = 4 if analyzer.metric else 5
+        previous = start
+        for x, y, z in points:
+            line = "%sG%d" % ("G90 " if analyzer.relative else "", move.g)
+            for letter, value in zip("XYZ", (x, y, z)):
+                line += " %s%.*f" % (letter, decimals, value / conv)
+            if center is not None:
+                line += " I%.*f J%.*f" % (decimals, (center[0] - previous[0]) / conv,
+                                          decimals, (center[1] - previous[1]) / conv)
+            lines.append((line + words, z))
+            words = ""
+            previous = (x, y, z)
+        if analyzer.relative:
+            after.insert(0, "G91")
+        lines += [(other, None) for other in after]
+        return lines
+
+    def _rawMove(self, command, code):
+        if not _zWordRe.search(code):
+            return [(command, None)]
+        if self.analyzer.relative and 'G53' not in code.upper():
+            return [(command, self._currentZ + self.analyzer.z - self.analyzer.lastZ)]
+        return [(command, self.analyzer.z)]
+
+    def _sendMove(self, command, code, nonblock, rewritten):
+        z = self.analyzer.lastZ
+        if rewritten:
+            z += self._gridZ(self.analyzer.lastX, self.analyzer.lastY)
+        self._knowZ(z)
+        lines = self._compensatedMove(command, code) if rewritten else self._rawMove(command, code)
+        g = self.analyzer.lastMovementGCode.g
+        response = "ok"
+        for line, z in lines:
+            if z is not None:
+                response, sentG0 = self._beforeZMove(z, self.analyzer.relative and not rewritten,
+                                                     not rewritten and 'G53' in code.upper())
+                if _failed(response):
+                    break
+                if sentG0 and not _motionRe.search(_commentRe.sub('', line)):
+                    line = "G%d %s" % (g, line)  # the line relied on the G1, G2... of a previous line
+            if nonblock and not rewritten:
+                self.waitAck += 1
+                self._write(line + '\n')
+                return None
+            response = self._transaction(line)
+            if _failed(response):
+                break
+        if _failed(response):
+            self._setZ(None)
+            if rewritten and self.analyzer.relative and 'ALARM' not in response:
+                self._transaction("G91")
+        return response
+
+    def _sendJog(self, command):
+        match = _zWordRe.search(command)
+        dz = float(match.group(1)) if match else 0.0
+        if dz != 0:
+            direction = 1 if dz > 0 else -1
+            reversal = self.zDirection == -direction
+            self.zDirection = direction
+            if abs(self._neededOffset() - self._backlashOffset) > 1e-6:
+                self.wait_idle()  # normal gcode is refused while jogging, and jogging during normal gcode
+                if reversal:
+                    response = self._applyOffset(True)
+                else:
+                    response = self._relabelZ()
+                if _failed(response):
+                    return response
+                self.wait_idle()
+            self._setZ(None)  # until the next update_position: a jog can be cancelled
+        return self._transaction(command)
+
+    def _toolLengthCodes(self, command, code):
+        """G43.1 and G49 of a file would remove the offset: keep it"""
+        if _toolLengthRe.search(code):
+            match = _zWordRe.search(code)
+            if match:
+                conv = 1.0 if self.analyzer.metric else 25.4
+                self._toolLength = float(match.group(1)) * conv
+                if self._backlashOffset:
+                    return _zWordRe.sub("Z%.4f" % ((self._toolLength + self._backlashOffset) / conv), code)
+        elif _noToolLengthRe.search(code):
+            hadLength, self._toolLength = self._toolLength != 0, 0.0
+            if self._backlashOffset:
+                if hadLength:
+                    self._transaction("G21 G43.1 Z%.4f" % self._backlashOffset)
+                    if not self.analyzer.metric:
+                        self._transaction("G20")
+                return _noToolLengthRe.sub('', code).strip()
+        return command
+
+    @staticmethod
+    def _isMotion(code):
+        return _motionRe.search(code) is not None or re.match(r'\s*[XYZ]', code, re.I) is not None
+
+    def _explicitMotion(self, command, code):
+        """The analyzer doesn't see the movement in lines such as "G90 Z0", with a G or M code but not that of the
+        movement, which is the one of a previous line: add it, for the analysis only"""
+        if self._motion is None or self._isMotion(code) or \
+                _axisCommandRe.search(code):
+            return command
+        axis = _axisWordRe.search(code)
+        if axis is None:
+            return command
+        return "%sG%d %s" % (code[:axis.start()], self._motion, code[axis.start():])
+
+    def _sendPositionCode(self, command, code):
+        """Codes that move Z, or change its coordinates, in a way that the analyzer doesn't follow"""
+        homing = _homeRe.search(code)
+        before = None
+        if _probeRe.search(code):
+            match = _zWordRe.search(code)
+            if match:
+                self._knowZ(self.analyzer.z)
+                z = float(match.group(1)) * (1.0 if self.analyzer.metric else 25.4)
+                distance = z if self.analyzer.relative else z - self._currentZ
+                if distance != 0:
+                    # no G0 here, it could hit the probe: the probe move itself crosses the backlash
+                    self.zDirection = 1 if distance > 0 else -1
+                    response = self._relabelZ()
+                    if _failed(response):
+                        return response
+        elif homing and self.doBacklashCompensation:
+            self.wait_motion()
+            before = self.get_status(True)[0]
+        response = self._transaction(command)
+        self._setZ(None)
+        if _failed(response):
+            return response
+        if homing:
+            self.zDirection = 0
+            if before is not None:
+                self.wait_motion()
+                after = self.get_status(True)[0]
+                if after is not None:
+                    distance = after['position'][2] - before['position'][2]
+                    if abs(distance) > self.MIN_REVERSAL:
+                        self.zDirection = 1 if distance > 0 else -1
+                self._applyOffset(False)
+        touch = _prbRe.search(response)
+        if touch is not None:
+            self.analyzer.z = float(touch.group(3)) + self.analyzer.zOffset
+        elif self.zCompensation is not None:
+            system = _coordinateSystemRe.search(code)
+            if system:
+                self._coordinateSystem = system.group(0).upper()
+            self._transaction("G4 P0")
+            self.sync_position()  # the analyzer doesn't follow all of these codes
+            if _setZeroRe.search(code) and _zWordRe.search(code) and not re.search(r'L\s*2(?!\d)', code, re.I):
+                self._zeroWasSet(code)
+        return response
+
+    def _send(self, command, initCommand=False, nonblock=False):
+        """Analyzes and sends a command. Returns the response, or None if it must be read by ack_received"""
+        if command[0] == '$':
+            self.analyzer.Analyze(command)
+            if command.upper().startswith('$J='):
+                return self._sendJog(command)
+            self._write(command + '\n')
+            return self.read_response(ignoreInitialize=initCommand)
+
+        code = _commentRe.sub('', command)
+        rewritten = self._toolLengthCodes(command, code)
+        if rewritten != command:
+            command = code = rewritten
+            if not command:
+                return "ok"
+        system = _coordinateSystemRe.search(code)
+        if system and _axisWordRe.search(code) and not _axisCommandRe.search(code) and (
+                self.doBacklashCompensation or self.zCompensation is not None):
+            # G54 G0 X0: the movement is in the new coordinates
+            response = self._send(system.group(0))
+            if _failed(response):
+                return response
+            command = code = _coordinateSystemRe.sub('', code).strip()
+
+        for plane in re.findall(r'G1[789](?![\d.])', code, re.I):
+            self._plane = plane.upper()
+        explicit = self._explicitMotion(command, code)
+        explicitCode = _commentRe.sub('', explicit)
+        hasAxes = _axisWordRe.search(code) is not None
+        positionCode = _probeRe.search(code) or _homeRe.search(code) or _coordinatesRe.search(code)
+        compensated = False
+        if positionCode:
+            self._convertZ(True)
+        elif hasAxes and self._isMotion(explicitCode):
+            modes = re.findall(r'G9([01])(?![\d.])', code)
+            relative = modes[-1] == '1' if modes else self.analyzer.relative
+            compensated = self._useZCompensation(code, relative, nonblock)
+            self._convertZ(not compensated)
+        self.analyzer.Analyze(explicit)
+        if re.search(r'G(38|80)', code, re.I):
+            self._motion = None
+        if self.analyzer.lastMovementGCode is not None:
+            self._motion = self.analyzer.lastMovementGCode.g
+            if hasAxes:  # not for a line like "G1 F500"
+                return self._sendMove(command, code, nonblock, compensated)
+        elif positionCode and (self.doBacklashCompensation or self.zCompensation is not None or not nonblock or
+                               not _coordinatesRe.search(code)):
+            return self._sendPositionCode(command, code)
+        if nonblock:
+            self.waitAck += 1
+            self._write(command + '\n')
+            return None
+        self._write(command + '\n')
+        return self.read_response(ignoreInitialize=initCommand)
+
+    def set_backlash(self, up, down):
+        """Stores the measured backlash (mm), also for the next sessions"""
+        with self._lock:
+            self.backlash = (up, down)
+            saveBacklash(self.backlash)
+            self._refreshOffset()
+
+    def compensate_backlash(self, status=True):
+        """Turns the compensation on or off. The machine must be idle"""
+        with self._lock:
+            self.doBacklashCompensation = bool(status) and self.backlash is not None
+            self._refreshOffset()
+        self.position_updated.emit(self.analyzer.getPosition())
+
+    def _refreshOffset(self):
+        # in alarm state Grbl refuses the command: it is sent before the next Z movement
+        if self.serial is not None and not self.is_alarm() and not self.checkMode:
+            self._relabelZ()
+
+    # ---- sending
 
     def do_command(self, gcode, wait=False, initCommand=False):
         """
@@ -555,14 +1022,7 @@ class GrblWriter(QObject):
             return ""
 
         with self._lock:
-            self.analyzer.Analyze(command)
-            lastMoveCommand = self.analyzer.lastMovementGCode
-
-            if self._useZCompensation(lastMoveCommand):
-                response = self.do_compensated_move(lastMoveCommand)
-            else:  # business as usual
-                self._write(command + '\n')
-                response = self.read_response(ignoreInitialize=initCommand)
+            response = self._send(command, initCommand)
             if wait:
                 self.wait_motion()
 
@@ -575,22 +1035,21 @@ class GrblWriter(QObject):
         if not command or command[0] == '(' or command[0] == ';':
             return
         with self._lock:
-            self.analyzer.Analyze(command)
-
-            lastMoveCommand = self.analyzer.lastMovementGCode
-
-            if self._useZCompensation(lastMoveCommand):
-                # the do_compensated_move is blocking because it has to execute multiple commands.
-                self.do_compensated_move(lastMoveCommand)
-            else:  # business as usual
-                self.waitAck += 1
-                self._write(command + '\n')
+            # Usually only writes the line. When it must be rewritten (Z compensation) or preceded by other commands
+            # (backlash), those are blocking
+            response = self._send(command, nonblock=True)
+            if response is not None and _failed(response):
+                self._pendingError = next(l for l in response.split('\n') if _failed(l))
         self.position_updated.emit(self.analyzer.getPosition())
 
     def ack_received(self):
         """Polls for the acknowledgement of the commands sent with do_command_nonblock. Never blocks.
         Returns (ack, line): ack is True when no more commands are waiting for an acknowledgement."""
         with self._lock:
+            if self._pendingError is not None:
+                line, self._pendingError = self._pendingError, None
+                return self.waitAck == 0, line
+
             if self.waitAck == 0:
                 return True, None  # no commands in the pipeline
 
@@ -607,6 +1066,7 @@ class GrblWriter(QObject):
 
             if line.startswith("error:") or line.startswith("ALARM:"):
                 self.analyzer.undo()
+                self._setZ(None)
                 self.grbl_error.emit(line)
                 if line.startswith("ALARM:"):
                     self.lastStatus = {'state': 'Alarm'}
@@ -618,6 +1078,8 @@ class GrblWriter(QObject):
                 if self.waitAck == 0:
                     if self.restoreWorkCoords:  # coordinates need to be restored
                         print("Restoring work coordinates")
+                        self._grblWasReset()
+                        self._applyOffset(False)
                         self.do_command("G10 P0 L20 X%.4f Y%.4f Z%.4f" % (self.analyzer.x, self.analyzer.y, self.analyzer.z))
                         self.restoreWorkCoords = False
                     return True, line
@@ -660,6 +1122,8 @@ class GrblWriter(QObject):
             self.g0_feed = self.config[110]
 
     def store_pos(self):
+        if self.doZCompensation:
+            self._convertZ(False)
         self.storedPos = {
             'Position': self.analyzer.getPosition(),
             'f': self.analyzer.f,
@@ -752,6 +1216,8 @@ class GrblWriter(QObject):
         machineStatus, workStatus = self.get_status(True)
         if machineStatus is not None:
             self.analyzer.syncStatusWithGrbl(machineStatus, workStatus)
+            self._zIsActual = True
+            self._stoppedAt(machineStatus)
 
     def get_work_position(self):
         status = self.get_status()
@@ -779,6 +1245,8 @@ class GrblWriter(QObject):
         pos = self.get_status()
         if pos is None: return
         self.analyzer.syncStatusWithGrbl(pos)
+        self._zIsActual = True
+        self._stoppedAt(pos)
         self.position_updated.emit(self.analyzer.getPosition())
 
     # ---------------------------------------------------------------- probing
@@ -809,9 +1277,10 @@ class GrblWriter(QObject):
         """Probes the Z height and sets Z=0 at the touch point. Returns the (negative) distance travelled, or None"""
         with self._lock:
             wasZComp = self.doZCompensation
-            self.doZCompensation = False
+            self.compensate_z(False)
             try:
                 self.do_command("G90")  # absolute positioning
+                self.do_command("G21")
                 self.do_command("G10 P0 L20 Z0")  # set current z to 0
                 delta, end = self.do_probe()
                 if delta is None:
@@ -824,10 +1293,14 @@ class GrblWriter(QObject):
     def probe_grid(self, xRange, yRange, spacing):
         with self._lock:
             wasZComp = self.doZCompensation
-            self.doZCompensation = False
+            self.compensate_z(False)
             try:
                 zCompensation = ZCompensation(xRange, yRange, spacing)
                 self.do_command("G90")
+                self.do_command("G21")
+                self.wait_motion()
+                self.sync_position()
+                zCompensation.offset = (self.analyzer.xOffset, self.analyzer.yOffset)
                 probePoints = zCompensation.getProbePoints()
                 self.do_command("G0 X%.4f Y%.4f" % probePoints[0])  # move to first probe point
                 firstZ = self.probe_z_offset()  # Z=0 is now on the first probe point
@@ -867,11 +1340,14 @@ class GrblWriter(QObject):
         distance = math.fabs(pycnc_config.BACKLASH_DISTANCE)
         with self._lock:
             wasZComp = self.doZCompensation
-            self.doZCompensation = False
+            self.compensate_z(False)
+            wasBacklash = self.doBacklashCompensation
+            self.doBacklashCompensation = False
             try:
                 self.do_command("G90")
                 self.do_command("G21")
                 self.wait_motion()
+                self._refreshOffset()
                 machine, work = self.get_status(True)
                 if machine is None:
                     self.probe_error.emit()
@@ -902,9 +1378,13 @@ class GrblWriter(QObject):
                 return BacklashResult(up, down)
             finally:
                 self.doZCompensation = wasZComp
+                self.doBacklashCompensation = wasBacklash
+                self._refreshOffset()
 
     def compensate_z(self, status=True):
-        self.doZCompensation = status
+        with self._lock:
+            self._convertZ(True)
+            self.doZCompensation = status
 
     # ---------------------------------------------------------------- real time commands
 

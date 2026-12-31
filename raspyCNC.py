@@ -27,6 +27,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QStackedWidget, QStyleF
 
 import pycnc_config
 from JogWidget.JogWidget import JogWidget
+from ProbeWidget.ProbeWidget import ProbeWidget
 from RunWidget.RunWidget import RunWidget
 from gcode.GrblWriter import GrblHomingError, GrblWriter, grblErrorDescription
 from gcode.TaskWorker import TaskWorker
@@ -66,11 +67,13 @@ class MainWindow(QStackedWidget):
         self.splash.AbortButton.clicked.connect(self.close)
 
         self.jogWidget = JogWidget(self.worker)
+        self.probeWidget = ProbeWidget(self.worker)
         self.runWidget = RunWidget()
         self.fileListWidget = JoyFileList()
         self.addWidget(self.jogWidget)
         self.addWidget(self.fileListWidget)
         self.addWidget(self.runWidget)
+        self.addWidget(self.probeWidget)
         self.runOriginalText = self.jogWidget.RunButton.text()
         self.loadOriginalText = self.jogWidget.LoadButton.text()
 
@@ -78,7 +81,10 @@ class MainWindow(QStackedWidget):
 
         self.jogWidget.load_event.connect(self.jogLoadButton)
         self.jogWidget.run_event.connect(self.jogRunButton)
+        self.jogWidget.probe_event.connect(self.showProbe)
         self.jogWidget.error_event.connect(self.grblError)
+        self.probeWidget.exit_event.connect(self.showJog)
+        self.probeWidget.error_event.connect(self.grblError)
         self.jogWidget.exitButton.clicked.connect(self.exitRequest)
 
         self.fileListWidget.ok_clicked.connect(self.fileSelected)
@@ -101,11 +107,19 @@ class MainWindow(QStackedWidget):
         self.jogWidget.stopJoggers()
         self.fileListWidget.stopJoy()
         self.runWidget.stopJoy()
+        self.probeWidget.stopJoy()
 
     def showJog(self):
         self._stopAllInput()
         self.setCurrentWidget(self.jogWidget)
+        self.jogWidget.updateCompensation()
         self.jogWidget.startJoggers()
+
+    def showProbe(self):
+        self._stopAllInput()
+        self.probeWidget.setBBox(self.jogWidget.bBox if self.jogWidget.isFileLoaded else None)
+        self.setCurrentWidget(self.probeWidget)
+        self.probeWidget.startJoy()
 
     def showFileList(self):
         self._stopAllInput()
@@ -217,6 +231,7 @@ class MainWindow(QStackedWidget):
         if not self.initialized:
             self.runWidget.setGrbl(self.grblWriter)
             self.jogWidget.setGrbl(self.grblWriter)
+            self.probeWidget.setGrbl(self.grblWriter)
             self.initialized = True
         self.setPaused(False)
         self.showJog()

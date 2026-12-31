@@ -171,6 +171,11 @@ port. As on a real board powered by USB, the emulated Grbl restarts: positions a
   (violet), Check (brown).
 - **MPos / WPos / WCO**: machine position, work position and work coordinate offset (WPos = MPos − WCO), in mm.
   Compare WPos with the position shown by rasPyCNC.
+- **Head MPos / Head WPos**: where the head really is, in the same coordinates. Grbl reports the position of the
+  motors: with a [Z backlash](#probe-surface), the head stays behind when Z changes direction. With the backlash compensation of
+  rasPyCNC, Head WPos reaches the programmed Z. (The tool length offset is not included in it, because the compensation uses it.)
+- **Above surface**: height of the head above the probe surface, negative when cutting. With the grid compensation it stays
+  constant during a cut at constant depth.
 - The information line shows the Grbl version, the current feed rate, the spindle state (`M3`/`M4`/`M5`), the number
   of blocks in the planner buffer (at most 15, as in Grbl) and the number of G-code lines executed.
 
@@ -207,7 +212,9 @@ answers with a probe failure alarm (`ALARM:5` in Grbl 1.1, `ALARM: Probe fail` i
 probe is already in the final state.
 
 **Z backlash** is the distance that the motor turns without moving the tool when Z changes direction. The position reported by
-Grbl is that of the motor; the drawing shows the tool. Set e.g. 0.1 mm, and press **Z Backlash** in rasPyCNC.
+Grbl is that of the motor; the drawing shows the tool. Set e.g. 0.1 mm, and run **Z Backlash** in the probing screen of rasPyCNC.
+Then turn on **Backlash** under **Compensate**: the tool reaches the programmed heights, while MPos differs by the backlash after
+each move up.
 
 The coordinates are those after homing. The tool starts 10 mm above the surface, within the default `PROBING_DISTANCE`
 of 20 mm in `pycnc_config.py`, so a Z probe succeeds immediately. After homing the tool is at the top: move it down close to the
@@ -217,11 +224,11 @@ surface before probing.
 In rasPyCNC:
 
 1. load a file and set the work zero above the surface;
-2. press **Grid Probe** and watch the purple probe moves in the emulator;
+2. press **Probe**, then **Grid Probe**, and watch the purple probe moves in the emulator;
 3. run the job.
 
-With Z compensation active, the red lines are the cuts below work Z0. Check the WPos/MPos Z in the Machine panel at
-different X positions: the machine Z follows the slope, so the cutting depth stays constant. Set a large Z (e.g. Z at
+With Z compensation active, the red lines are the cuts below work Z0. Check **Above surface** and the MPos Z in the
+Machine panel at different X positions: the machine Z follows the slope, so the cutting depth stays constant. Set a large Z (e.g. Z at
 X0 Y0 = −100) to test what happens when the probe never touches.
 
 ### Emergency stop

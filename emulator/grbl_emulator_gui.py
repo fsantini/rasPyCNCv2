@@ -309,9 +309,20 @@ class EmulatorWindow(QMainWindow):
         self.mposLabel = QLabel()
         self.wposLabel = QLabel()
         self.wcoLabel = QLabel()
+        self.headLabel = QLabel()
+        self.headWorkLabel = QLabel()
+        self.surfaceLabel = QLabel()
+        for w in (self.headLabel, self.headWorkLabel, self.surfaceLabel):
+            w.setToolTip("Where the head really is: Grbl doesn't know the backlash")
         self.infoLabel = QLabel()
-        for name, w in (("State:", self.stateLabel), ("MPos:", self.mposLabel), ("WPos:", self.wposLabel),
-                        ("WCO:", self.wcoLabel), ("", self.infoLabel)):
+        form.setVerticalSpacing(1)
+        stateRow = QHBoxLayout()
+        stateRow.addWidget(self.stateLabel, 1)
+        stateRow.addWidget(QLabel("Above surface:"))
+        stateRow.addWidget(self.surfaceLabel)
+        for name, w in (("State:", stateRow), ("MPos:", self.mposLabel), ("WPos:", self.wposLabel),
+                        ("WCO:", self.wcoLabel),
+                        ("Head MPos:", self.headLabel), ("Head WPos:", self.headWorkLabel), ("", self.infoLabel)):
             form.addRow(name, w)
         panel.addWidget(box)
 
@@ -497,6 +508,9 @@ class EmulatorWindow(QMainWindow):
         self.limitsCheck.setChecked(snap['limits'])  # the host can change it too
         self.wposLabel.setText(fmt(snap['wpos']))
         self.wcoLabel.setText(fmt(snap['wco']))
+        self.headLabel.setText(fmt(snap['head']))
+        self.headWorkLabel.setText(fmt(snap['headWork']))
+        self.surfaceLabel.setText("%.3f mm" % snap['surface'])
         self.infoLabel.setText("Grbl %s | feed %d | spindle %s | planner %d | lines %d"
                                % (snap['version'], snap['feed'], snap['spindle'], snap['planner'], snap['lines']))
         self.view.refresh()

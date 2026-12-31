@@ -223,3 +223,20 @@ def test_3d_mouse(view, emu, qtbot):
                                            Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
                                            Qt.KeyboardModifier.NoModifier))
     assert view.autoFit and view.opts['center'] != center
+
+
+def test_real_position_of_the_head(qtbot, tmp_path):
+    args = argparse.Namespace(grbl="1.1", homing=False, speed=1, probe_z=-60, area=(200, 100, 90), link=str(tmp_path / "tty2"), no_3d=True)
+    window = grbl_emulator_gui.EmulatorWindow(args)
+    qtbot.addWidget(window)
+    emu = window.emulator
+    emu.stop()
+    emu.z_backlash = 0.2
+    run_moves(emu, b"$X\nG10 L20 P1 X0 Y0 Z0\nG0 Z-1\nG0 Z1\n")
+    snap = emu.snapshot()
+    assert snap['wpos'][2] == pytest.approx(1) and snap['headWork'][2] == pytest.approx(0.8)
+    assert snap['mpos'][2] - snap['head'][2] == pytest.approx(0.2)
+    window.refresh()
+    assert "Z 0.800" in window.headWorkLabel.text() and "Z 1.000" in window.wposLabel.text()
+    assert window.surfaceLabel.text() == "%.3f mm" % (snap['tool'][2] - emu.probe_surface(*snap['tool'][:2]))
+    window.close()

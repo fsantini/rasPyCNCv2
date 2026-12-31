@@ -62,6 +62,12 @@ def writer(qapp, emulator):
 
 
 @pytest.fixture(autouse=True)
+def state_folder(tmp_path_factory, monkeypatch):
+    """Never read or write the backlash stored by the real program"""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path_factory.mktemp("state")))
+
+
+@pytest.fixture(autouse=True)
 def fresh_input_hubs():
     InputHub._hubs = {}
     yield

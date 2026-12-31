@@ -39,6 +39,7 @@ class JogWidget(Ui_joyWidget, QWidget):
 
     run_event = Signal()
     load_event = Signal()
+    probe_event = Signal()  # the user wants to probe, and confirmed that it is safe
     error_event = Signal(object)
     _check_progress = Signal(int)  # emitted by the worker thread during gcode checking
 
@@ -58,13 +59,12 @@ class JogWidget(Ui_joyWidget, QWidget):
         self.LoadButton.clicked.connect(self.loadEvent)
 
         if pycnc_config.ENABLE_PROBING:
-            self.ZProbeButton.clicked.connect(self.zProbeEvent)
-            self.GridProbeButton.clicked.connect(self.gridProbeEvent)
-            self.BacklashButton.clicked.connect(self.backlashEvent)
+            self.ProbeButton.clicked.connect(self.probeEvent)
+            self.GridCheck.clicked.connect(self.gridCheckEvent)
+            self.BacklashCheck.clicked.connect(self.backlashCheckEvent)
         else:
-            self.ZProbeButton.setVisible(False)
-            self.GridProbeButton.setVisible(False)
-            self.BacklashButton.setVisible(False)
+            self.ProbeButton.setVisible(False)
+            self.compensateGroup.setVisible(False)
 
         self.grblWriter = None
         self.grblVersion = 0
@@ -103,9 +103,8 @@ class JogWidget(Ui_joyWidget, QWidget):
         self.busy = busy
         self.LoadButton.setEnabled(not busy)
         self.RunButton.setEnabled(not busy and self.isFileLoaded)
-        self.ZProbeButton.setEnabled(not busy)
-        self.BacklashButton.setEnabled(not busy)
-        self.GridProbeButton.setEnabled(not busy and self.isFileLoaded)
+        self.ProbeButton.setEnabled(not busy)
+        self.updateCompensation()
         self.exitButton.setEnabled(not busy)
         if busy:
             self.posGroup.setTitle("%s - %s" % (self.posGroupTitle, message or "Busy..."))
@@ -144,75 +143,36 @@ class JogWidget(Ui_joyWidget, QWidget):
                                   QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         return res == QMessageBox.StandardButton.Yes
 
-    def probeFailed(self):
-        res = QMessageBox.warning(self, "Error probing", "Error probing!\nUnlock the machine ($X)?",
-                                  QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-        if res == QMessageBox.StandardButton.Yes:
-            grbl = self.grblWriter
-            self.runTask("Unlocking...", lambda: (grbl.unlock(), grbl.update_position()))
+    def probeEvent(self):
+        if self.grblWriter and not self.busy and self.probeWarning():
+            self.probe_event.emit()
 
-    def zProbeEvent(self):
-        if not self.grblWriter or self.busy: return
-        if not self.probeWarning():
-            return
+    # ---------------------------------------------------------------- compensation
+
+    def updateCompensation(self):
+        """Shows which compensations are possible and active"""
+        grbl = self.grblWriter
+        for check, available, active in (
+                (self.GridCheck, grbl is not None and grbl.zCompensation is not None, grbl and grbl.doZCompensation),
+                (self.BacklashCheck, grbl is not None and grbl.backlash is not None,
+                 grbl and grbl.doBacklashCompensation)):
+            check.setEnabled(available and not self.busy)
+            check.setChecked(bool(available and active))
+
+    def gridCheckEvent(self, checked):  # the clicked signal: only for changes made by the user
+        self.changeCompensation(self.grblWriter.compensate_z, checked)
+
+    def backlashCheckEvent(self, checked):
+        self.changeCompensation(self.grblWriter.compensate_backlash, checked)
+
+    def changeCompensation(self, function, checked):
         grbl = self.grblWriter
 
-        def probe():
-            currentZ = grbl.probe_z_offset()
-            if currentZ is not None:
-                # go back to the starting height. Wait for the end of the move before reading the position
-                grbl.do_command("G0 Z%.4f" % -currentZ, wait=True)
-                grbl.update_position()
-            return currentZ
+        def change():
+            grbl.wait_idle()
+            function(checked)
 
-        def done(currentZ):
-            if currentZ is None:
-                self.probeFailed()
-
-        self.runTask("Probing...", probe, done)
-
-    def gridProbeEvent(self):
-        if not self.grblWriter or self.busy: return
-
-        if self.grblWriter.zCompensation is not None:
-            self.grblWriter.compensate_z(False)
-            self.grblWriter.zCompensation = None
-            self.GridProbeButton.setText("Grid Probe")
-            return
-
-        if not self.probeWarning(): return
-        grbl = self.grblWriter
-        bBox = self.bBox
-
-        def probe():
-            res = grbl.probe_grid((bBox[0][0], bBox[1][0]), (bBox[0][1], bBox[1][1]), pycnc_config.PROBING_SPACING)
-            grbl.update_position()
-            return res
-
-        def done(res):
-            if not res:
-                self.probeFailed()
-                return
-            self.grblWriter.compensate_z(True)
-            self.GridProbeButton.setText("Clear Grid")
-
-        self.runTask("Grid probing...", probe, done)
-
-    def backlashEvent(self):
-        if not self.grblWriter or self.busy: return
-        if not self.probeWarning(): return
-        grbl = self.grblWriter
-
-        def done(result):
-            if result is None:
-                self.probeFailed()
-                return
-            QMessageBox.information(
-                self, "Z backlash",
-                "Average backlash: %.3f mm\n\nDown to up: min %.3f, max %.3f mm\nUp to down: min %.3f, max %.3f mm"
-                % (result.average, min(result.up), max(result.up), min(result.down), max(result.down)))
-
-        self.runTask("Z backlash...", grbl.measure_z_backlash, done)
+        self.runTask("Compensation...", change)
 
     # ---------------------------------------------------------------- joggers
 
@@ -272,6 +232,7 @@ class JogWidget(Ui_joyWidget, QWidget):
             self.jogHelper.error_event.connect(self.jogError)
 
         self.jogHelper.setGrbl(self.grblWriter)
+        self.updateCompensation()
 
     # ---------------------------------------------------------------- file loading and checking
 
@@ -291,7 +252,6 @@ class JogWidget(Ui_joyWidget, QWidget):
         self.estTimeGroup.setEnabled(True)
         self.fileLabel.setText(os.path.basename(loader.file))
         self.fileLabel.setStyleSheet('')
-        self.GridProbeButton.setEnabled(not self.busy)
         if pycnc_config.CHECK_GCODE:
             self.checkGCode()
 
@@ -408,7 +368,6 @@ class JogWidget(Ui_joyWidget, QWidget):
         self.estTimeGroup.setEnabled(False)
         self.setBBox(None)
         self.setEstTime(None)
-        self.GridProbeButton.setEnabled(False)
 
     def setBBox(self, BBox):
         if BBox is None:

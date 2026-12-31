@@ -142,7 +142,8 @@ The main screen. From here you move the machine, set the work origin, probe, loa
 - **Bounding box**: the minimum (top row) and maximum (bottom row) X, Y, Z of the loaded file, in work coordinates.
   Use it to check that the part fits in the stock.
 - **Estimated time** of the loaded file.
-- **Z Probe / Grid Probe**: see [Probing](#probing) (only shown if `ENABLE_PROBING = True`).
+- **Probe** opens the probing screen, and **Compensate** turns the grid and backlash compensations on and off: see
+  [Probing](#probing) (only shown if `ENABLE_PROBING = True`).
 - **Run (9)**: run the loaded file. The number in brackets is the joypad button that does the same.
 - **Load (10)**: open the file list.
 - **X**: exit the program.
@@ -264,26 +265,56 @@ lines, together with their parameters (e.g. `T1`), before sending. The rest of t
 Probing needs an electrical touch probe connected to the Grbl probe pin, and `ENABLE_PROBING = True`.
 [Here's an example of a probe](https://www.shapeoko.com/forum/viewtopic.php?f=4&t=6444&p=50333#p50331).
 
-Before probing, the program asks you to confirm that the tool is at a safe height and that the probe is connected.
+Press **Probe** in the jog screen. The program asks you to confirm that the tool is at a safe height and that the probe is
+connected, then opens the probing screen. **Back** (or the joypad button shown on it) returns to the jog screen.
 
 - **Z Probe** moves down until the tool touches (at most `PROBING_DISTANCE` mm, at `PROBING_FEED` mm/min). It sets the
   work Z zero at the touch point, then goes back to the starting height. Use it to set the zero on the surface, or
   after a tool change.
 - **Grid Probe** (needs a loaded file) probes a grid of points every `PROBING_SPACING` mm over the file's bounding
-  box (X/Y, in work coordinates). It starts from the minimum corner, so the last row and column can be up to one
-  spacing beyond the box. Make sure there is room for that! The first point becomes the work Z zero. During the job,
-  the program then adjusts Z continuously to follow the measured surface. This keeps the cutting depth constant
-  on boards that are not perfectly flat. The button changes to **Clear Grid**, which turns the compensation off.
+  box (X/Y, in work coordinates). The screen shows the area and the number of points. It starts from the minimum corner, so
+  the last row and column can be up to one spacing beyond the box. Make sure there is room for that! The first point
+  becomes the work Z zero. The grid compensation is then turned on.
 - **Z Backlash** measures the play of the Z axis: how far the motor turns, when Z changes direction, before the tool moves.
   Z goes down until the tool touches, up until the contact opens, and down until it touches again. The last two steps are
   repeated `BACKLASH_CYCLES` times, then the tool goes back to the starting height. A dialog shows the average, and the
-  smallest and largest value in each direction. Nothing is changed: neither the work zero nor the movements of a job.
+  smallest and largest value in each direction. The averages for the two directions are stored, also for the next times
+  that the program is started. The compensation is not turned on automatically.
 
 The backlash includes the play of the probe itself: a tool on a conductive plate has almost none, but a mechanical switch
 opens and closes at different heights. If the values are very different, check that the tool and the plate are fixed and
 clean. The weight of the spindle can hide a part of the backlash.
 
-Z compensation only works with metric, absolute coordinates (`G21`, `G90`), the normal output of PCB tools.
+### Compensation
+
+The two boxes under **Compensate**, in the jog screen, turn the compensations on and off:
+
+- **Grid** adjusts Z continuously to follow the surface measured by the grid probe. This keeps the cutting depth constant on
+  boards that are not perfectly flat. It is available after a grid probe, until the program is closed.
+- **Backlash** is available when a backlash is stored. Each time Z changes direction, in a job or while jogging, the program
+  first sends a `G0` that takes up the backlash. It is off when the program starts.
+
+Some details of the grid compensation:
+
+- Lines and arcs (`G2`/`G3`) are cut into pieces, also in files in inches or with relative coordinates. The tool stays within
+  about 0.005 mm of the surface interpolated between the probed points. Smaller bumps between the points are not seen: reduce
+  `PROBING_SPACING` if the board is very uneven.
+- The grid stays where it was probed when you change the X/Y zero. When you set Z=0, or run **Z Probe** after a tool change,
+  the compensation is relative to that point, which can be anywhere on the board.
+- Outside the grid, the height of the nearest edge is used.
+- Jogging and moves in machine coordinates (`G53`) are not compensated.
+- Vertical arcs (`G18`, `G19`) are moved to the height of their start, but don't follow the surface.
+- If the board is moved, or the machine is homed at another position, probe the grid again.
+
+Some details of the backlash compensation:
+
+- The average of the two stored values is used in both directions. With a different value for each direction, the tool would
+  drift by their difference at each change of direction.
+- After the `G0`, the work coordinates are moved by the same amount with the tool length offset (`G43.1`). Otherwise the next
+  absolute Z would undo it. Files with `G43.1` or `G49` still work.
+- X and Y stop for a moment at each change of direction of Z.
+- Turning it on or off doesn't move the tool, but the Z shown can change by the backlash. Turn it on before setting the zero.
+- Machine coordinates (`G53`) are those of the motor.
 
 If the probe doesn't touch (or open, for the backlash) within the maximum distance, Grbl goes into alarm state. The program then offers to unlock
 the machine.
@@ -294,10 +325,10 @@ the machine.
 2. Fix the board on the machine.
 3. Load the etching file.
 4. Jog to where the board starts, and set zero (button 1).
-5. Connect the probe and run **Grid Probe**. Disconnect the probe.
+5. Connect the probe, press **Probe** and run **Grid Probe**. Disconnect the probe.
 6. Run the etching job. The program follows the board surface.
 7. Change to the drilling bit. Load the drilling file.
-8. Connect the probe and run **Z Probe** (the new bit has a different length). Disconnect the probe.
+8. Connect the probe, press **Probe** and run **Z Probe** (the new bit has a different length). Disconnect the probe.
 9. Run the drilling job. Repeat for the outline.
 
 You can try this workflow with a tilted probe surface in the [emulator](emulator.md#probe-surface).
@@ -412,7 +443,7 @@ negative values because the sticks report "up" as negative.
 
 | Setting            | Default | Meaning                                              |
 |--------------------|---------|------------------------------------------------------|
-| `ENABLE_PROBING`   | True    | Show the probe buttons.                              |
+| `ENABLE_PROBING`   | True    | Show the probe button and the compensations.         |
 | `PROBING_DISTANCE` | 20      | Maximum probing travel down (mm).                    |
 | `PROBING_FEED`     | 10      | Probing speed (mm/min).                              |
 | `PROBING_SPACING`  | 10      | Grid spacing (mm).                                   |

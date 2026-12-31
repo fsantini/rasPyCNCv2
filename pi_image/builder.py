@@ -50,10 +50,10 @@ CACHE_DIR = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser(
 
 APP_FILES = ["raspyCNC.py", "pycnc_config.py", "paths.py", "string_format.py", "splash_ui.py", "splash.ui", "splash_expand.ui",
              "LICENSE.txt"]
-APP_DIRS = ["Joggers", "JogWidget", "RunWidget", "emulator", "gcode", "images", "pyFileList", "pyJoy"]
+APP_DIRS = ["Joggers", "JogWidget", "ProbeWidget", "RunWidget", "emulator", "gcode", "images", "pyFileList", "pyJoy"]
 CONFIG_FILES = ["__init__.py", "settings.py", "builder.py", "joypad_learner.py", "reconfigure.py"]  # for raspycnc-config
 APP_EXTENSIONS = (".py", ".png", ".nc", ".ui")  # .ui: raspycnc-config generates the modules for another screen
-UI_FILES = ["JogWidget/jogWidget", "pyFileList/filelist", "RunWidget/runWidget", "splash"]  # + .ui, _expand.ui, _ui.py
+UI_FILES = ["JogWidget/jogWidget", "ProbeWidget/probeWidget", "pyFileList/filelist", "RunWidget/runWidget", "splash"]  # + .ui, _expand.ui, _ui.py
 
 PACKAGES = ["python3", "python3-pyside6.qtwidgets", "python3-serial", "python3-evdev", "python3-psutil",
             "fonts-dejavu-core",
