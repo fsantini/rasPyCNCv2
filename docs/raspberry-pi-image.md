@@ -31,7 +31,9 @@ The wizard asks for:
 The buttons of joypads have different codes. In the page *rasPyCNC*, tab *Input devices*, click **Set up the joypad...**:
 
 1. Connect the joypad to this computer, with the cable or the USB receiver that you will use on the Raspberry Pi. Its name
-   is found automatically.
+   is found automatically. *Name to look for* contains the full name: you can shorten it, so that similar joypads work too,
+   e.g. `Gamepad` instead of `Logitech Gamepad F310`. It must remain a part of the name, without gaps. A warning appears if
+   other devices of this computer match too. The devices of the Raspberry Pi may be different, so don't make it too short.
 2. A drawing shows what to press next: the directions of the D-pad and of the sticks, then a button for each function. The
    button in the drawing is only a suggestion. *My joypad doesn't have it* skips a control, *Back* repeats the last one.
 3. Click *Use this joypad*.

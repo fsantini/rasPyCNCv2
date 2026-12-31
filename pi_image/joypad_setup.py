@@ -18,14 +18,15 @@
 """Finds the joypad connected to this computer and asks the user to press its buttons, one after the other. The result are
 the joypad settings of pycnc_config.py. JoypadLearner contains the logic, without GUI and without devices."""
 
+import glob
 import threading
 import time
 from dataclasses import dataclass
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QProgressBar, QPushButton,
-                               QSizePolicy, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+                               QProgressBar, QPushButton, QSizePolicy, QVBoxLayout, QWidget)
 
 from pyJoy.JoyEvdev import EV_ABS, EV_KEY, InputDeviceReader, evdev, evdev_available
 
@@ -268,6 +269,32 @@ def findJoypads():
     return result
 
 
+def inputDeviceNames():
+    """The names of all the input devices, also those that this user can't open"""
+    names = set()
+    for path in glob.glob("/sys/class/input/event*/device/name"):
+        try:
+            with open(path, errors="replace") as f:
+                names.add(f.read().strip())
+        except OSError:
+            pass  # just unplugged
+    return names
+
+
+def checkPattern(pattern, name):
+    """(usable, message) for the text that rasPyCNC looks for in the names of the devices. See InputDeviceReader"""
+    pattern = pattern.strip()
+    if not pattern:
+        return False, "Enter the name to look for, or a part of it"
+    if pattern not in name:
+        return False, "This joypad would not be found: the text must be a part of its name, without gaps, and with the same " \
+                      "capital letters"
+    others = sorted(other for other in inputDeviceNames() - {name} if pattern in other)
+    if others and pattern != name:
+        return True, "Careful, too generic: other devices of this computer match too (%s)" % ", ".join(others)
+    return True, ""
+
+
 class JoypadFinder(QThread):
     """Looks for joypads until it is stopped. Opening all the devices is too slow for the GUI thread"""
 
@@ -400,12 +427,22 @@ class JoypadDialog(QDialog):
         self.connected = False
 
         layout = QVBoxLayout(self)
-        row = QHBoxLayout()
-        row.addWidget(QLabel("Joypad"))
+        form = QFormLayout()
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.device = QComboBox()
         self.device.currentTextChanged.connect(self.selectDevice)
-        row.addWidget(self.device, 1)
-        layout.addLayout(row)
+        form.addRow("Joypad", self.device)
+        self.pattern = QLineEdit()
+        self.pattern.setToolTip("rasPyCNC uses the joypad whose name contains this text. Remove a part of the name, e.g. the "
+                                "manufacturer, to use similar joypads too")
+        self.pattern.textChanged.connect(self.patternChanged)
+        form.addRow("Name to look for", self.pattern)
+        self.patternMessage = QLabel()
+        self.patternMessage.setWordWrap(True)
+        self.patternMessage.setStyleSheet("color: #c0392b")
+        form.addRow("", self.patternMessage)
+        self.patternValid = False
+        layout.addLayout(form)
         self.title = QLabel()
         font = self.title.font()
         font.setPointSizeF(font.pointSizeF() * 1.4)
@@ -443,7 +480,7 @@ class JoypadDialog(QDialog):
         row.addWidget(self.skipButton)
         row.addWidget(buttons, 1)
         layout.addLayout(row)
-        self.resize(560, 560)
+        self.resize(560, 620)
 
         self.tickTimer = QTimer(self)
         self.tickTimer.timeout.connect(self.tick)
@@ -453,7 +490,7 @@ class JoypadDialog(QDialog):
         self.blinkTimer.start(450)
         self.finder = JoypadFinder(self)
         self.finder.found.connect(self.setJoypads)
-        self.refresh()
+        self.patternChanged()
         self.finder.start()
 
     # ------------------------------------------------------------ devices
@@ -477,12 +514,22 @@ class JoypadDialog(QDialog):
     def selectDevice(self, name):
         self.stopReader()
         self.learner = None
+        self.pattern.setText(name)
+        self.patternChanged()
         if name:
             self.learner = JoypadLearner(self.joypads[name])
             self.reader = InputDeviceReader(name, parent=self)  # grabs it: the desktop doesn't receive the buttons
             self.reader.input_event.connect(self.inputEvent)
             self.reader.connection_changed.connect(self.connectionChanged)
             self.reader.start()
+        self.refresh()
+
+    def patternChanged(self):
+        name = self.device.currentText()
+        self.pattern.setEnabled(bool(name))
+        self.patternValid, message = checkPattern(self.pattern.text(), name) if name else (False, "")
+        self.patternMessage.setText(message)
+        self.patternMessage.setVisible(bool(message))
         self.refresh()
 
     def stopReader(self):
@@ -523,7 +570,7 @@ class JoypadDialog(QDialog):
         learner = self.learner
         step = learner.step if learner else None
         finished = learner is not None and step is None
-        self.okButton.setEnabled(finished)
+        self.okButton.setEnabled(finished and self.patternValid)
         self.backButton.setEnabled(learner is not None and learner.canGoBack())
         self.skipButton.setEnabled(learner is not None and learner.canSkip())
         self.message.setText(learner.message if learner else "")
@@ -557,8 +604,8 @@ class JoypadDialog(QDialog):
         return result
 
     def accept(self):
-        if self.learner is not None and self.learner.step is None:
-            self.result_ = dict(self.learner.settings(), JOY_IDENTIFIER=self.device.currentText())
+        if self.learner is not None and self.learner.step is None and self.patternValid:
+            self.result_ = dict(self.learner.settings(), JOY_IDENTIFIER=self.pattern.text().strip())
             QDialog.accept(self)
 
     def done(self, result):

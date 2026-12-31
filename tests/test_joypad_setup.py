@@ -247,6 +247,47 @@ def test_dialog_in_the_wizard(qtbot, tmp_path, monkeypatch):
     assert set(w.settings.raspycnc) == {"JOY_IDENTIFIER", "MAX_FEED"}
 
 
+def test_name_pattern(qtbot, monkeypatch):
+    full = "Logitech Gamepad F310"
+    monkeypatch.setattr(js, "findJoypads", lambda: [])
+    monkeypatch.setattr(js, "InputDeviceReader", FakeReader)
+    monkeypatch.setattr(js, "inputDeviceNames", lambda: {full, "Logitech USB Receiver", full + " Motion"})
+    d = js.JoypadDialog()
+    qtbot.addWidget(d)
+    assert not d.pattern.isEnabled()
+    d.setJoypads([(full, GENERIC)])
+    assert d.pattern.text() == full and d.patternMessage.text() == ""  # the exact name is preferred
+    player = Player(d.learner)
+    playGeneric(player)
+    d.refresh()
+    assert d.okButton.isEnabled()
+    for text, usable, message in (("Gamepad F3", True, "Motion"), ("Logitech", True, "USB Receiver"), ("  ", False, "Enter"),
+                                  ("Logitech F310", False, "gaps"), ("gamepad", False, "capital")):
+        d.pattern.setText(text)
+        assert d.okButton.isEnabled() == usable and message in d.patternMessage.text()
+    d.accept()
+    assert d.result_ is None
+    monkeypatch.setattr(js, "inputDeviceNames", lambda: {full, "Logitech USB Receiver"})
+    d.pattern.setText(" Gamepad ")
+    assert d.patternMessage.text() == ""
+    d.setJoypads([(full, GENERIC), ("Other", GENERIC)])
+    assert d.pattern.text() == " Gamepad "  # kept, with the steps already done
+    d.okButton.click()
+    assert d.result_["JOY_IDENTIFIER"] == "Gamepad"
+
+
+def test_another_joypad_resets_the_pattern(qtbot, monkeypatch):
+    monkeypatch.setattr(js, "findJoypads", lambda: [])
+    monkeypatch.setattr(js, "InputDeviceReader", FakeReader)
+    d = js.JoypadDialog()
+    qtbot.addWidget(d)
+    d.setJoypads([("First pad", GENERIC), ("Second pad", GENERIC)])
+    d.pattern.setText("First")
+    d.device.setCurrentText("Second pad")
+    assert d.pattern.text() == "Second pad"
+    d.done(0)
+
+
 def test_exact_name_is_preferred(monkeypatch):
     from pyJoy import JoyEvdev
 
