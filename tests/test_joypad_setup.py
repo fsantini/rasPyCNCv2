@@ -4,7 +4,7 @@ import json
 import pytest
 
 import pycnc_config
-from pi_image import joypad_setup as js, settings as st
+from pi_image import joypad_learner as jl, joypad_setup as js, settings as st
 from pyJoy.JoyEvdev import EV_ABS, EV_KEY, InputHub
 
 GENERIC = list(range(288, 300))
@@ -201,7 +201,7 @@ def test_dialog_in_the_wizard(qtbot, tmp_path, monkeypatch):
     from pi_image import wizard as wz
     monkeypatch.setattr(js, "findJoypads", lambda: [("My pad", GENERIC)])
     monkeypatch.setattr(js, "InputDeviceReader", FakeReader)
-    monkeypatch.setattr(js, "SETTLE_TIME", 0.0)
+    monkeypatch.setattr(jl, "SETTLE_TIME", 0.0)
 
     def play(dialog):
         qtbot.addWidget(dialog)
@@ -251,7 +251,7 @@ def test_name_pattern(qtbot, monkeypatch):
     full = "Logitech Gamepad F310"
     monkeypatch.setattr(js, "findJoypads", lambda: [])
     monkeypatch.setattr(js, "InputDeviceReader", FakeReader)
-    monkeypatch.setattr(js, "inputDeviceNames", lambda: {full, "Logitech USB Receiver", full + " Motion"})
+    monkeypatch.setattr(jl, "inputDeviceNames", lambda: {full, "Logitech USB Receiver", full + " Motion"})
     d = js.JoypadDialog()
     qtbot.addWidget(d)
     assert not d.pattern.isEnabled()
@@ -267,7 +267,7 @@ def test_name_pattern(qtbot, monkeypatch):
         assert d.okButton.isEnabled() == usable and message in d.patternMessage.text()
     d.accept()
     assert d.result_ is None
-    monkeypatch.setattr(js, "inputDeviceNames", lambda: {full, "Logitech USB Receiver"})
+    monkeypatch.setattr(jl, "inputDeviceNames", lambda: {full, "Logitech USB Receiver"})
     d.pattern.setText(" Gamepad ")
     assert d.patternMessage.text() == ""
     d.setJoypads([(full, GENERIC), ("Other", GENERIC)])

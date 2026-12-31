@@ -48,15 +48,12 @@ TARGET_DIR = os.path.join(HERE, "target")
 IMAGES_URL = "https://dietpi.com/downloads/images/"
 CACHE_DIR = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "raspycnc-image")
 
-APP_FILES = ["raspyCNC.py", "pycnc_config.py", "paths.py", "string_format.py", "splash_ui.py", "LICENSE.txt"]
+APP_FILES = ["raspyCNC.py", "pycnc_config.py", "paths.py", "string_format.py", "splash_ui.py", "splash.ui", "splash_expand.ui",
+             "LICENSE.txt"]
 APP_DIRS = ["Joggers", "JogWidget", "RunWidget", "emulator", "gcode", "images", "pyFileList", "pyJoy"]
-APP_EXTENSIONS = (".py", ".png", ".nc")
-UI_FILES = {  # resizable version of the screens -> generated module
-    "JogWidget/jogWidget_expand.ui": "JogWidget/jogWidget_ui.py",
-    "pyFileList/filelist_expand.ui": "pyFileList/filelist_ui.py",
-    "RunWidget/runWidget_expand.ui": "RunWidget/runWidget_ui.py",
-    "splash_expand.ui": "splash_ui.py",
-}
+CONFIG_FILES = ["__init__.py", "settings.py", "builder.py", "joypad_learner.py", "reconfigure.py"]  # for raspycnc-config
+APP_EXTENSIONS = (".py", ".png", ".nc", ".ui")  # .ui: raspycnc-config generates the modules for another screen
+UI_FILES = ["JogWidget/jogWidget", "pyFileList/filelist", "RunWidget/runWidget", "splash"]  # + .ui, _expand.ui, _ui.py
 
 PACKAGES = ["python3", "python3-pyside6.qtwidgets", "python3-serial", "python3-evdev", "python3-psutil",
             "fonts-dejavu-core",
@@ -131,18 +128,62 @@ def wifiTxt(original, s):
     })
 
 
+SCREEN_START = "#-------rasPyCNC: screen-------"
+SCREEN_END = "#-------rasPyCNC: end-------"
+# the options written by cmdlineTxt
+SCREEN_OPTION = re.compile(r"video=DSI-1:\d+x\d+@60,rotate=180|video=HDMI-A-1:\d+x\d+M@60D|fbcon=map:10")
+
+
+def splitConfigTxt(text):
+    """(config.txt without the part written by configTxt, the lines of that part or None)"""
+    lines = text.splitlines()
+    if SCREEN_START not in lines:
+        return text, None
+    start = lines.index(SCREEN_START)
+    rest = lines[start + 1:]
+    if SCREEN_END in rest:
+        end = rest.index(SCREEN_END)
+        after = rest[end + 1:]
+    else:  # the first images had no end mark
+        end = rest.index("") if "" in rest else len(rest)
+        after = rest[end:]
+    before = "\n".join(lines[:start]).rstrip("\n")
+    return "\n".join([before] + after).rstrip("\n") + "\n", [line for line in rest[:end] if line != "[all]"]
+
+
+def detectScreen(configLines, cmdline):
+    """The settings "screen", "rotated", "resolution" and "custom_config" that gave these files, or None"""
+    if configLines is None:
+        return None
+    options = [option for option in cmdline.split() if SCREEN_OPTION.fullmatch(option)]
+    for key, screen in SCREENS.items():
+        if key == "custom":
+            continue
+        for lines, rotated in ((screen.config, False), (screen.config_rotated, True)):
+            if lines is not None and list(lines) == configLines:
+                found = dict(screen=key, rotated=rotated, resolution="auto", custom_config="")
+                for option in options:
+                    if screen.connector and option.startswith("video=%s:" % screen.connector):
+                        found["rotated"] = option.endswith("rotate=180")
+                        if key == "hdmi":
+                            found["resolution"] = re.search(r"\d+x\d+", option).group()
+                return found
+    return dict(screen="custom", rotated=False, resolution="auto", custom_config="\n".join(configLines))
+
+
 def configTxt(original, s):
+    original = splitConfigTxt(original)[0]
     screen = SCREENS[s.screen]
     if s.screen == "custom":
         lines = s.custom_config.strip().splitlines()
     else:
         lines = screen.config_rotated if s.rotated and screen.config_rotated else screen.config
-    return original.rstrip("\n") + "\n\n#-------rasPyCNC: screen-------\n[all]\n" + "\n".join(lines) + "\n"
+    return original.rstrip("\n") + "\n\n" + "\n".join([SCREEN_START, "[all]", *lines, SCREEN_END]) + "\n"
 
 
 def cmdlineTxt(original, s):
     screen = SCREENS[s.screen]
-    options = original.split()
+    options = [option for option in original.split() if not SCREEN_OPTION.fullmatch(option)]
     if screen.connector and s.rotated:
         options.append("video=%s:%dx%d@60,rotate=180" % ((screen.connector,) + screen.size))
     elif s.screen == "hdmi" and s.resolution != "auto":
@@ -231,16 +272,36 @@ def copyApp(destination, resizable):
         for name in os.listdir(os.path.join(APP_DIR, folder)):
             if name.endswith(APP_EXTENSIONS):
                 shutil.copy(os.path.join(APP_DIR, folder, name), os.path.join(destination, folder))
+    os.makedirs(os.path.join(destination, "pi_image"))
+    for name in CONFIG_FILES:
+        shutil.copy(os.path.join(HERE, name), os.path.join(destination, "pi_image"))
     shutil.copy(os.path.join(TARGET_DIR, "touch_calibration.py"), destination)
     if resizable:
-        uic = findUic()
-        if uic is None:
-            raise BuildError("pyside6-uic is needed for screens other than 480x320: pip install PySide6-Essentials")
-        for ui, module in UI_FILES.items():
-            result = subprocess.run(uic + ["-o", os.path.join(destination, module), os.path.join(APP_DIR, ui)],
-                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        generateScreens(destination, resizable)
+
+
+def generateScreens(app, resizable):
+    """Replaces the *_ui.py modules in a copy of the program. If something fails, none is replaced"""
+    uic = findUic()
+    if uic is None:
+        raise BuildError("pyside6-uic is needed for screens other than 480x320: pip install PySide6-Essentials")
+    done = []
+    try:
+        for name in UI_FILES:
+            module = os.path.join(app, name + "_ui.py")
+            done.append(module)
+            result = subprocess.run(
+                uic + ["-o", module + ".new", os.path.join(app, name + ("_expand.ui" if resizable else ".ui"))],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             if result.returncode:
                 raise BuildError("pyside6-uic failed: " + result.stdout.decode(errors="replace"))
+        for module in done:
+            os.chmod(module + ".new", 0o644)
+            os.replace(module + ".new", module)
+    finally:
+        for module in done:
+            if os.path.exists(module + ".new"):
+                os.remove(module + ".new")
 
 
 def currentVersion():

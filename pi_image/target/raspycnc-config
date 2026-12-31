@@ -1,0 +1,3 @@
+#!/bin/sh
+# Change the settings of rasPyCNC and of the screen: sudo raspycnc-config
+cd /opt/raspycnc/app && exec /usr/bin/python3 -m pi_image.reconfigure "$@"

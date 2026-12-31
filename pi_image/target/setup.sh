@@ -41,7 +41,8 @@ install_files() {
     install -d -o "$RPC_USER" -g "$RPC_USER" /var/lib/raspycnc
 
     install -m 755 "$FILES"/raspycnc-launch "$FILES"/raspycnc-after-exit "$FILES"/raspycnc-usb-mount \
-        "$FILES"/raspycnc-remote-mounts "$FILES"/raspycnc-calibrate "$FILES"/raspycnc-update /usr/local/bin/
+        "$FILES"/raspycnc-remote-mounts "$FILES"/raspycnc-calibrate "$FILES"/raspycnc-update \
+        "$FILES"/raspycnc-config /usr/local/bin/
     install -m 644 "$FILES"/raspycnc.service "$FILES"/raspycnc-usb@.service "$FILES"/raspycnc-remote-mounts.service \
         /etc/systemd/system/
     install -m 644 "$FILES"/99-raspycnc-usb.rules /etc/udev/rules.d/

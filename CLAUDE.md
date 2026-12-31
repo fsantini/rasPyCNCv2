@@ -31,5 +31,5 @@ Edit `.ui` files and regenerate; never hand-edit `*_ui.py`. `rebuild_ui_expand.s
 - `GrblWriter` serialises command/response transactions with `_lock`; real-time bytes (soft reset, jog cancel) use only `_write_lock`. Grbl 0.9 must never receive 0x85 (jog cancel); Grbl 1.1 refuses G-code with error:9 while in Jog state (`wait_idle()` after jogging).
 - Input devices are owned by `InputHub` in `pyJoy/JoyEvdev.py` (one grab per device for the whole session); screens only activate/release consumers. `MainWindow` stops all input before switching screens.
 - Settings live in `pycnc_config.py`; UI strings may contain `%EXPR%` placeholders evaluated against it (`string_format.py`).
-- New modules of the program must be listed in `APP_FILES`/`APP_DIRS` in `pi_image/builder.py`, or they are missing from the Raspberry Pi image. `pi_image/target/` runs on Debian Trixie (systemd, no desktop, Qt `linuxfb`).
+- New modules of the program must be listed in `APP_FILES`/`APP_DIRS` (or `CONFIG_FILES`, for `raspycnc-config`) in `pi_image/builder.py`, or they are missing from the Raspberry Pi image. `pi_image/target/` runs on Debian Trixie (systemd, no desktop, Qt `linuxfb`).
 - Bugs should be reproduced with the emulator first; extend `emulator/grbl_core.py` (and `tests/test_emulator.py`) when it doesn't behave like real Grbl.

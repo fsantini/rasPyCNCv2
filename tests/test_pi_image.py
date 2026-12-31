@@ -130,7 +130,8 @@ def test_wifi_file_is_valid_shell():
 
 def test_screen_configuration():
     config = builder.configTxt("a=1\n", settings(screen="waveshare35a"))
-    assert config.startswith("a=1\n") and config.endswith("[all]\ndtoverlay=piscreen,drm,speed=16000000,rotate=0\n")
+    assert config.startswith("a=1\n") and config.endswith(
+        "[all]\ndtoverlay=piscreen,drm,speed=16000000,rotate=0\n" + builder.SCREEN_END + "\n")
     assert "rotate=180" in builder.configTxt("", settings(screen="waveshare35a", rotated=True))
     assert "dtoverlay=x\ndtparam=y\n" in builder.configTxt("", settings(screen="custom", custom_config="dtoverlay=x\ndtparam=y"))
     cmdline = "root=x console=tty1\n"
@@ -172,6 +173,9 @@ def test_bundle_starts(tmp_path, screen):
     assert (root / "credentials-0").exists() and (root / "files" / "raspycnc-launch").exists()
     config = json.loads((root / "config.json").read_text())
     assert config == {"MAX_FEED": 1234, "EXTRA_MOUNTPOINTS": ["/home/cnc/gcode", "/media/remote/nas", "/media/gcode"]}
+    help_ = subprocess.run([sys.executable, "-m", "pi_image.reconfigure", "--help"], cwd=root / "app", stdout=subprocess.PIPE)
+    assert help_.returncode == 0 and b"raspycnc-config" in help_.stdout  # has all the modules it needs
+    assert (root / "files" / "raspycnc-config").exists()
     # the program must run from the copy, with the settings
     code = """
 import sys
@@ -335,22 +339,22 @@ def test_find_framebuffer():
 
 
 def test_calibration(qtbot, tmp_path):
+    from PySide6.QtCore import QTimer
     module = load("touch_calibration.py")
     path = tmp_path / "matrix"
     widget = module.CalibrationWidget(str(path))
     qtbot.addWidget(widget)
-    from PySide6.QtCore import QTimer
     widget.resize(480, 320)
 
     def touch(target):  # a screen with swapped axes, mirrored x and margins
         x, y = target
         return 0.95 - 0.9 * y, 0.05 + 0.88 * x
     widget.show()
+    assert not widget.findChildren(QTimer)  # it waits for the user, without a time limit
     for wrong in [(0.5, 0.5)] * 4:  # always the same point
         widget.addTouch(wrong)
     assert widget.touched == [] and "try again" in widget.message
     for _ in range(4):
-    assert not widget.findChildren(QTimer)  # it waits for the user, without a time limit
         widget.addTouch(touch(widget.target()))
     widget.addTouch((0.1, 0.1))  # wrong check
     assert widget.matrix is None and not path.exists()
@@ -402,6 +406,11 @@ def pi(tmp_path, monkeypatch):
         return module.main()
 
     pack()
+    programs = tmp_path / "bin"  # dpkg-query only exists on Debian
+    programs.mkdir()
+    (programs / "dpkg-query").write_text("#!/bin/sh\n")
+    (programs / "dpkg-query").chmod(0o755)
+    monkeypatch.setenv("PATH", "%s:%s" % (programs, os.environ["PATH"]))
     realRun = module.run
     module.restarts, module.healthy = [], True
     monkeypatch.setattr(module, "BASE", str(base))

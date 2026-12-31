@@ -85,7 +85,7 @@ setup of DietPi itself fails, it asks what to do on the screen: connect a keyboa
 | Load files from a USB stick            | Plug it in: it appears in the file list as `/media/usb/<name>`.      |
 | Copy files over the network            | `scp part.nc cnc@<address>:gcode/`                                   |
 | Find the remote folders                | `/media/remote/<name>` in the file list. If the server is off, the Raspberry Pi tries again every 30 seconds. |
-| Change the settings of rasPyCNC        | Edit `/etc/raspycnc/config.json`, then `sudo systemctl restart raspycnc` (stops a running job!). |
+| Change the settings, the screen or the joypad | `sudo raspycnc-config` (see [below](#changing-the-settings))   |
 | Calibrate the touchscreen again        | `sudo raspycnc-calibrate`                                            |
 | Update rasPyCNC                        | `sudo raspycnc-update` (see [below](#updating))                      |
 | See the messages of the program        | `journalctl -u raspycnc`                                             |
@@ -95,6 +95,31 @@ By default, closing the program with **X** switches the Raspberry Pi off. USB st
 choose otherwise, so they can be unplugged at any time. FAT, exFAT, NTFS and ext4 are supported.
 
 The users `root` and `dietpi` get a random password: log in with your own user, and use `sudo`.
+
+## Changing the settings
+
+Log in with SSH and start the text wizard:
+
+    sudo raspycnc-config
+
+It goes through these steps. Enter skips a step and keeps its settings:
+
+- **the screen**: type of screen and driver, rotation by 180°, resolution (HDMI);
+- **the calibration of the touchscreen**, which can be repeated at the next start;
+- **the settings of rasPyCNC**: serial port, input devices, speeds and probing;
+- **the joypad**: connect it to the Raspberry Pi, and press its buttons when asked. rasPyCNC must be stopped for this step,
+  because it uses the joypad: the wizard asks first, and starts it again at the end;
+- **the system**: what to do when the program is closed, and whether USB sticks are writable.
+
+At the end it shows the changes and asks before it writes them: until then, Ctrl-C leaves everything as it was. The previous
+files are kept with the extension `.bak`. A change of the screen needs a restart of the Raspberry Pi, the others only of
+rasPyCNC. **A running job is interrupted by both.** If the new screen doesn't work, log in with SSH and choose another one.
+
+Other settings of pycnc_config.py can be added to `/etc/raspycnc/config.json` by hand. The network, the time zone and the
+keyboard are changed with `sudo dietpi-config`.
+
+If your image was created before this wizard existed, run `sudo raspycnc-update` first, and start the wizard with
+`cd /opt/raspycnc/app && sudo python3 -m pi_image.reconfigure`.
 
 ## Updating
 

@@ -33,7 +33,7 @@ The code must keep running on Raspberry Pi OS Bookworm, which has Python 3.11 an
 | `pyJoy/JoyEvdev.py`      | evdev input: device readers, `InputHub`, joypad navigation for the file list and run screens. |
 | `emulator/`              | The Grbl and joypad emulators (see [emulator.md](emulator.md)).                |
 | `run_simulation.py`      | Starts both emulators and rasPyCNC, connected to each other.                   |
-| `create_image.py`, `pi_image/` | The [Raspberry Pi image](raspberry-pi-image.md): `settings.py` (models, screens, settings and their checks), `builder.py` (creates the image), `wizard.py` (the GUI), `joypad_setup.py` (asks to press the buttons of the joypad), `sd_card_dialog.py` (window for `write_sd_card.py`), `target/` (the scripts that run on the Raspberry Pi). |
+| `create_image.py`, `pi_image/` | The [Raspberry Pi image](raspberry-pi-image.md): `settings.py` (models, screens, settings and their checks), `builder.py` (creates the image), `wizard.py` (the GUI), `joypad_setup.py` (asks to press the buttons of the joypad; its logic is in `joypad_learner.py`), `reconfigure.py` (the text wizard `raspycnc-config` on the Raspberry Pi), `sd_card_dialog.py` (window for `write_sd_card.py`), `target/` (the scripts that run on the Raspberry Pi). |
 | `write_sd_card.py`       | Writes an image to an SD card. Only uses the standard library, because a copy of it runs as root (`sudo` or `pkexec`). |
 | `tests/`                 | pytest suite.                                                                  |
 
@@ -123,6 +123,7 @@ answer. The real input devices are never opened (`InputHub.disableReaders = True
 | `test_ui.py`             | Whole program, driven by joypad events: startup, jogging, the joystick after a job end, pause/jog/resume, stop and reconnect, cancel during pause, file list, check mode, probing, error dialogs, homing at startup. |
 | `test_joypad_setup.py`   | The joypad setup of the image wizard: different kinds of joypads, the dialog, and the resulting configuration in the program. |
 | `test_write_sd_card.py`  | Which disks are offered, writing and checking (to a file: no disk is opened), permissions, interruption, the window. |
+| `test_reconfigure.py`    | The text wizard for the Raspberry Pi, with temporary folders and typed answers. |
 | `test_pi_image.py`       | The image wizard: checks of the settings, generated files, the program started from the archive, a small image with a FAT partition (skipped without mtools), calibration, the wizard pages. Nothing is downloaded. |
 | `test_pty.py`            | The real path: pyserial over a pseudo terminal, unplug/reconnect, the headless emulator as a subprocess. |
 
