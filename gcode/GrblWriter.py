@@ -221,6 +221,22 @@ class ZCompensation:
         return z
 
 
+_prbRe = re.compile(r'\[PRB:([-.0-9]+),([-.0-9]+),([-.0-9]+):1\]')
+
+
+class BacklashResult:
+    """up: the measurements (mm) when Z changes from down to up, down: from up to down"""
+
+    def __init__(self, up, down):
+        self.up = up
+        self.down = down
+
+    @property
+    def average(self):
+        values = self.up + self.down
+        return sum(values) / len(values)
+
+
 def defaultTransportFactory(path):
     import serial
     return serial.Serial(path, pycnc_config.BAUD, timeout=0.5, dsrdtr=True)
@@ -831,6 +847,59 @@ class GrblWriter(QObject):
                 self.do_command("G0 Z%.4f" % safeZ, wait=True)  # move to safe height
                 self.zCompensation = zCompensation
                 return True
+            finally:
+                self.doZCompensation = wasZComp
+
+    def _probe_to(self, command, z):
+        """G38.x to the work position z. Returns the machine Z where the probe changed, or None"""
+        response = self.do_command("%s Z%.3f F%.3f" % (command, z, pycnc_config.PROBING_FEED))
+        match = _prbRe.search(response)
+        if match is None or 'ALARM' in response or 'error' in response:
+            return None
+        return float(match.group(3))
+
+    def measure_z_backlash(self, cycles=None):
+        """Lowers Z until the probe touches, then for each cycle raises it until the probe opens and lowers it until it
+        touches again. The motor must cross the backlash each time before the tool moves. At the end Z goes back to the
+        starting height. The work zero doesn't change. Returns a BacklashResult, or None if probing failed"""
+        LIFT = 0.1  # mm beyond the opening point: the contact must surely be open, or Grbl refuses to probe down
+        cycles = cycles or pycnc_config.BACKLASH_CYCLES
+        distance = math.fabs(pycnc_config.BACKLASH_DISTANCE)
+        with self._lock:
+            wasZComp = self.doZCompensation
+            self.doZCompensation = False
+            try:
+                self.do_command("G90")
+                self.do_command("G21")
+                self.wait_motion()
+                machine, work = self.get_status(True)
+                if machine is None:
+                    self.probe_error.emit()
+                    return None
+                startZ = work['position'][2]
+                offset = machine['position'][2] - startZ
+
+                touch = self._probe_to("G38.2", startZ - math.fabs(pycnc_config.PROBING_DISTANCE))
+                up, down = [], []
+                for _ in range(cycles):
+                    if touch is None:
+                        break
+                    opened = self._probe_to("G38.4", touch - offset + distance)
+                    if opened is None:
+                        touch = None
+                        break
+                    up.append(opened - touch)
+                    self.do_command("G1 Z%.3f F%.3f" % (opened - offset + LIFT, pycnc_config.PROBING_FEED))
+                    touch = self._probe_to("G38.2", opened - offset - distance)
+                    if touch is not None:
+                        down.append(opened - touch)
+                if touch is None:
+                    self.probe_error.emit()
+                    return None
+                self.do_command("G0 Z%.4f" % startZ, wait=True)
+                self.update_position()
+                print("Z backlash, down to up:", up, "up to down:", down)
+                return BacklashResult(up, down)
             finally:
                 self.doZCompensation = wasZComp
 

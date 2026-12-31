@@ -60,9 +60,11 @@ class JogWidget(Ui_joyWidget, QWidget):
         if pycnc_config.ENABLE_PROBING:
             self.ZProbeButton.clicked.connect(self.zProbeEvent)
             self.GridProbeButton.clicked.connect(self.gridProbeEvent)
+            self.BacklashButton.clicked.connect(self.backlashEvent)
         else:
             self.ZProbeButton.setVisible(False)
             self.GridProbeButton.setVisible(False)
+            self.BacklashButton.setVisible(False)
 
         self.grblWriter = None
         self.grblVersion = 0
@@ -102,6 +104,7 @@ class JogWidget(Ui_joyWidget, QWidget):
         self.LoadButton.setEnabled(not busy)
         self.RunButton.setEnabled(not busy and self.isFileLoaded)
         self.ZProbeButton.setEnabled(not busy)
+        self.BacklashButton.setEnabled(not busy)
         self.GridProbeButton.setEnabled(not busy and self.isFileLoaded)
         self.exitButton.setEnabled(not busy)
         if busy:
@@ -194,6 +197,22 @@ class JogWidget(Ui_joyWidget, QWidget):
             self.GridProbeButton.setText("Clear Grid")
 
         self.runTask("Grid probing...", probe, done)
+
+    def backlashEvent(self):
+        if not self.grblWriter or self.busy: return
+        if not self.probeWarning(): return
+        grbl = self.grblWriter
+
+        def done(result):
+            if result is None:
+                self.probeFailed()
+                return
+            QMessageBox.information(
+                self, "Z backlash",
+                "Average backlash: %.3f mm\n\nDown to up: min %.3f, max %.3f mm\nUp to down: min %.3f, max %.3f mm"
+                % (result.average, min(result.up), max(result.up), min(result.down), max(result.down)))
+
+        self.runTask("Z backlash...", grbl.measure_z_backlash, done)
 
     # ---------------------------------------------------------------- joggers
 

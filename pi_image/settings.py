@@ -122,6 +122,8 @@ OPTIONS = [
     Option("PROBING_DISTANCE", "Longest search", "Probing", 1, 500, "mm"),
     Option("PROBING_FEED", "Probing speed", "Probing", 1, 5000, "mm/min"),
     Option("PROBING_SPACING", "Spacing of the grid probe", "Probing", 1, 500, "mm"),
+    Option("BACKLASH_CYCLES", "Repetitions of the Z backlash measurement", "Probing", 1, 100),
+    Option("BACKLASH_DISTANCE", "Largest measurable Z backlash", "Probing", 0.2, 10, "mm"),
 ]
 
 

@@ -434,6 +434,27 @@
        </property>
       </widget>
      </item>
+     <item>
+      <widget class="QPushButton" name="BacklashButton">
+       <property name="minimumSize">
+        <size>
+         <width>0</width>
+         <height>49</height>
+        </size>
+       </property>
+       <property name="font">
+        <font>
+         <family>FreeSans</family>
+         <pointsize>15</pointsize>
+         <weight>75</weight>
+         <bold>true</bold>
+        </font>
+       </property>
+       <property name="text">
+        <string>Z Backlash</string>
+       </property>
+      </widget>
+     </item>
     </layout>
    </item>
   </layout>

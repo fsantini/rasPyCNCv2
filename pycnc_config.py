@@ -129,6 +129,8 @@ ENABLE_PROBING = True
 PROBING_DISTANCE = 20  # maximum distance the probe should travel in the Z direction
 PROBING_FEED = 10  # speed at which the probe should travel
 PROBING_SPACING = 10  # spacing in the probe grid
+BACKLASH_CYCLES = 5  # how many times the Z backlash is measured, in each direction
+BACKLASH_DISTANCE = 2.0  # mm, maximum movement to open or close the probe: must be larger than the backlash
 
 # User interface
 UI_STYLE = 'Fusion'  # Qt style. The Qt4 'Plastique' style no longer exists in Qt6

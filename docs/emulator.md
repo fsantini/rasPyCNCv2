@@ -203,6 +203,12 @@ is a plane, in machine coordinates:
 A probe move stops where it touches the plane, as with a real touch probe. If the move ends without touching, Grbl
 answers with a probe failure alarm (`ALARM:5` in Grbl 1.1, `ALARM: Probe fail` in 0.9). The fields are applied immediately.
 
+`G38.4` and `G38.5` move until the contact opens. As in Grbl, a probe move is refused with an alarm (`ALARM:4`) if the
+probe is already in the final state.
+
+**Z backlash** is the distance that the motor turns without moving the tool when Z changes direction. The position reported by
+Grbl is that of the motor; the drawing shows the tool. Set e.g. 0.1 mm, and press **Z Backlash** in rasPyCNC.
+
 The coordinates are those after homing. The tool starts 10 mm above the surface, within the default `PROBING_DISTANCE`
 of 20 mm in `pycnc_config.py`, so a Z probe succeeds immediately. After homing the tool is at the top: move it down close to the
 surface before probing.

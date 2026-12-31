@@ -274,10 +274,18 @@ Before probing, the program asks you to confirm that the tool is at a safe heigh
   spacing beyond the box. Make sure there is room for that! The first point becomes the work Z zero. During the job,
   the program then adjusts Z continuously to follow the measured surface. This keeps the cutting depth constant
   on boards that are not perfectly flat. The button changes to **Clear Grid**, which turns the compensation off.
+- **Z Backlash** measures the play of the Z axis: how far the motor turns, when Z changes direction, before the tool moves.
+  Z goes down until the tool touches, up until the contact opens, and down until it touches again. The last two steps are
+  repeated `BACKLASH_CYCLES` times, then the tool goes back to the starting height. A dialog shows the average, and the
+  smallest and largest value in each direction. Nothing is changed: neither the work zero nor the movements of a job.
+
+The backlash includes the play of the probe itself: a tool on a conductive plate has almost none, but a mechanical switch
+opens and closes at different heights. If the values are very different, check that the tool and the plate are fixed and
+clean. The weight of the spindle can hide a part of the backlash.
 
 Z compensation only works with metric, absolute coordinates (`G21`, `G90`), the normal output of PCB tools.
 
-If the probe doesn't touch within the maximum distance, Grbl goes into alarm state. The program then offers to unlock
+If the probe doesn't touch (or open, for the backlash) within the maximum distance, Grbl goes into alarm state. The program then offers to unlock
 the machine.
 
 ### Example: milling a single-sided PCB
@@ -408,6 +416,8 @@ negative values because the sticks report "up" as negative.
 | `PROBING_DISTANCE` | 20      | Maximum probing travel down (mm).                    |
 | `PROBING_FEED`     | 10      | Probing speed (mm/min).                              |
 | `PROBING_SPACING`  | 10      | Grid spacing (mm).                                   |
+| `BACKLASH_CYCLES`  | 5       | How many times the Z backlash is measured, in each direction. |
+| `BACKLASH_DISTANCE` | 2      | Maximum movement (mm) to open or close the probe: must be larger than the backlash. |
 
 ### Interface
 

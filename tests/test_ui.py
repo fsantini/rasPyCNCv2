@@ -263,6 +263,22 @@ def test_probing(qtbot, app, emu, gcodefile, dialogs):
     assert joystick_jogs(qtbot, emu, app)
 
 
+def test_z_backlash(qtbot, app, emu, dialogs):
+    emu.time_scale = 500
+    emu.probe_surface = lambda x, y: -5.0
+    emu.z_backlash = 0.15
+    app.jogWidget.BacklashButton.click()
+    assert app.jogWidget.busy and not app.jogWidget.BacklashButton.isEnabled()
+    assert wait_until(lambda: not app.jogWidget.busy, timeout=20, qtbot=qtbot)
+    text = [c for c in dialogs.calls if c[1] == "Z backlash"][0][2]
+    assert "Average backlash: 0.150 mm" in text and text.count("min 0.1") == 2 and text.count("max 0.1") == 2
+    assert emu.snapshot()['wpos'][2] == pytest.approx(0, abs=0.002)
+    emu.z_backlash = 3.0
+    app.jogWidget.BacklashButton.click()
+    assert wait_until(lambda: "Error probing" in dialogs.titles() and not app.jogWidget.busy, timeout=20, qtbot=qtbot)
+    assert joystick_jogs(qtbot, emu, app)
+
+
 def test_position_shown_after_probing(qtbot, app, emu, gcodefile):
     """Grbl acknowledges the final move up when it starts: the position must be read when it is finished"""
     emu.probe_surface = lambda x, y: -5.0

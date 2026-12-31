@@ -4,6 +4,8 @@ import time
 
 import pytest
 
+import pycnc_config
+
 from conftest import make_writer, surface, wait_until
 from emulator.grbl_core import GrblEmulator
 from gcode.JogHelper import JogHelper, JogHelper1_1
@@ -80,6 +82,43 @@ def test_probe_failure(writer, emulator):
     assert writer.is_alarm()
     writer.unlock()
     assert writer.do_command("G0 Z31") == "ok"
+
+
+@pytest.mark.parametrize("backlash", [0.0, 0.12])
+def test_z_backlash(writer, emulator, backlash):
+    emulator.time_scale = 1000
+    emulator.z_backlash = backlash
+    writer.do_command("G0 X10 Y10 Z-1", wait=True)
+    writer.do_command("G10 P0 L20 Z5", wait=True)  # any work zero
+    before = emulator.snapshot()
+    result = writer.measure_z_backlash(3)
+    assert len(result.up) == len(result.down) == 3
+    assert result.up + result.down == pytest.approx([backlash] * 6, abs=0.002)
+    assert result.average == pytest.approx(backlash, abs=0.002)
+    after = emulator.snapshot()
+    assert after['wpos'] == pytest.approx(before['wpos'], abs=0.002)  # same height, same zero
+    assert after['mpos'] == pytest.approx(before['mpos'], abs=0.002)
+    assert writer.analyzer.getWorkXYZ()[2] == pytest.approx(5, abs=0.002)
+
+
+def test_z_backlash_uses_the_configuration(writer, emulator, monkeypatch):
+    emulator.time_scale = 1000
+    monkeypatch.setattr(pycnc_config, "BACKLASH_CYCLES", 2)
+    assert len(writer.measure_z_backlash().up) == 2
+
+
+def test_z_backlash_failures(writer, emulator):
+    emulator.time_scale = 1000
+    errors = []
+    writer.probe_error.connect(lambda: errors.append(1))
+    writer.doZCompensation = True
+    emulator.z_backlash = 3  # more than BACKLASH_DISTANCE: the probe doesn't open
+    assert writer.measure_z_backlash() is None and writer.is_alarm() and len(errors) == 1
+    assert writer.doZCompensation
+    writer.unlock()
+    emulator.z_backlash = 0
+    writer.do_command("G0 Z30", wait=True)  # the surface is out of reach
+    assert writer.measure_z_backlash() is None and writer.is_alarm() and len(errors) == 2
 
 
 def test_grid_probe_matches_surface(writer, emulator):

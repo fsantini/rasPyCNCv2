@@ -125,11 +125,31 @@ def test_probe(host11):
     emu.probe_surface = lambda x, y: -3.0
     out = h.cmd("G38.2 Z-10 F100")
     assert out == ["[PRB:0.000,0.000,-3.000:1]", "ok"]
-    out = h.cmd("G38.2 Z-10 F100")  # already touching: contact immediately
-    out = h.cmd("G0 Z0")
+    out = h.cmd("G38.2 Z-10 F100")  # already touching: refused
+    assert out[0] == "ALARM:4" and emu.snapshot()['mpos'][2] == pytest.approx(-3)
+    while h.line(): pass
+    h.cmd("$X")
+    h.cmd("G0 Z0")
     emu.probe_surface = lambda x, y: -30.0
     out = h.cmd("G38.2 Z-10 F1000")
     assert out[:2] == ["[PRB:0.000,0.000,-10.000:0]", "ALARM:5"]
+
+
+def test_probe_away_with_backlash(host11):
+    h, emu = host11
+    emu.probe_surface = lambda x, y: -3.0
+    emu.z_backlash = 0.25
+    assert h.cmd("G38.4 Z1 F100")[0] == "ALARM:4"  # not touching
+    while h.line(): pass
+    h.cmd("$X")
+    assert h.cmd("G38.2 Z-10 F100")[0] == "[PRB:0.000,0.000,-3.000:1]"
+    assert h.cmd("G38.4 Z1 F100")[0] == "[PRB:0.000,0.000,-2.750:1]"  # the tool moves when the slack is taken up
+    h.cmd("G0 Z-2.5")
+    h.cmd("G4 P0")
+    assert emu.snapshot()['tool'][2] == pytest.approx(-2.75) and emu.snapshot()['mpos'][2] == pytest.approx(-2.5)
+    assert h.cmd("G38.2 Z-10 F100")[0] == "[PRB:0.000,0.000,-3.000:1]"
+    emu.probe_surface = lambda x, y: 30.0
+    assert h.cmd("G38.4 Z1 F1000")[:2] == ["[PRB:0.000,0.000,1.000:0]", "ALARM:5"]
 
 
 def test_homing():

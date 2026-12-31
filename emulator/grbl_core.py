@@ -109,6 +109,8 @@ class Block:
         self.segment = 0
         self.segmentDone = 0.0
         self.probeMode = None
+        self.probeStarted = False
+        self.probeRefused = False  # the probe was already in the final state
         self.phases = deque()  # homing: ({axis: target}, {axis: feed}) or the seconds of a pause
 
     @property
@@ -125,6 +127,8 @@ class GrblEmulator:
         self.report_wco = report_wco
         # probe surface: function (x, y) -> z in machine coordinates. Default: a flat surface at machine Z=-10
         self.probe_surface = probe_surface or (lambda x, y: -10.0)
+        self.z_backlash = 0.0  # mm that the motor turns without moving the tool, each time Z changes direction
+        self._zSlack = 0.0  # tool Z - motor Z: 0 while going down, -z_backlash while going up
         self.settings = dict(DEFAULT_SETTINGS)
         self.settings[22] = 1 if homing else 0
         self.settings.update({130 + i: float(t) for i, t in enumerate(travel)})
@@ -252,7 +256,7 @@ class GrblEmulator:
                 'mpos': tuple(self.mpos),
                 'wpos': tuple(self._workPos(self.mpos)),
                 'wco': tuple(self._workOffset()),
-                'tool': tuple(self._physical(self.mpos)),  # physical positions, for drawing
+                'tool': tuple(self._tool(self.mpos)),  # physical positions, for drawing
                 'origin': tuple(self._physical(self._workOffset())),
                 'feed': self.planner[0].feed if self.planner and self.planner[0].kind != 'dwell' else 0.0,
                 'spindle': self.spindle,
@@ -345,6 +349,15 @@ class GrblEmulator:
 
     def _physical(self, mpos):
         return [m + f for m, f in zip(mpos, self.frame)]
+
+    def _slackAt(self, mpos):
+        """The slack after a move from the current position, without changes of direction"""
+        return min(0.0, max(-self.z_backlash, self._zSlack - (mpos[2] - self.mpos[2])))
+
+    def _tool(self, mpos):
+        """Where the tool really is after a move to mpos"""
+        x, y, z = self._physical(mpos)
+        return [x, y, z + self._slackAt(mpos)]
 
     def _workOffset(self):
         wcs = self.wcs[self.modal['wcs']]
@@ -848,6 +861,10 @@ class GrblEmulator:
             block.probeMode = motion
 
             def probeDone():
+                if block.probeRefused:
+                    self._raiseAlarm(4)
+                    self._send("ok")
+                    return
                 self.prb = list(self.mpos)
                 if block.probeTouched:
                     self.prbOk = 1
@@ -976,6 +993,14 @@ class GrblEmulator:
         speed = block.feed / 60.0  # mm/s
         if speed <= 0:
             speed = 1.0
+        closing = block.probeMode in (38.2, 38.3)  # G38.4 and G38.5 stop when the probe opens
+        if block.kind == 'probe' and not block.probeStarted:
+            block.probeStarted = True
+            if self._probeContact(self.mpos) == closing:  # nothing to wait for: Grbl refuses to move
+                block.probeRefused = True
+                self.planPos = list(self.mpos)
+                self._completeBlock()
+                return dt
         while dt > 1e-12 and block.segment < len(block.points) - 1:
             p0 = block.points[block.segment]
             p1 = block.points[block.segment + 1]
@@ -990,8 +1015,8 @@ class GrblEmulator:
                 dt = 0
             t = newDone / seglen if seglen > 0 else 1.0
             newPos = [a + (b - a) * t for a, b in zip(p0, p1)]
-            if block.kind == 'probe' and self._probeContact(newPos):
-                newPos = self._findContact(list(self.mpos), newPos)
+            if block.kind == 'probe' and self._probeContact(newPos) == closing:
+                newPos = self._findContact(list(self.mpos), newPos, closing)
                 self._move(newPos, block)
                 block.probeTouched = True
                 self.planPos = list(newPos)
@@ -1018,7 +1043,7 @@ class GrblEmulator:
         if self.settings.get(21, 0) != 1:
             return None
         first = None
-        for i, (p, q) in enumerate(zip(self._physical(a), self._physical(b))):
+        for i, (p, q) in enumerate(zip(self._tool(a), self._tool(b))):
             for position, sign in ((0.0, 1), (-self.settings[130 + i], -1)):
                 before, after = (p - position) * sign, (q - position) * sign  # > 0: beyond the switch
                 if before < -1e-6 and after >= 0:
@@ -1029,25 +1054,27 @@ class GrblEmulator:
         return [p + (q - p) * first for p, q in zip(a, b)]
 
     def _probeContact(self, pos):
-        x, y, z = self._physical(pos)
+        x, y, z = self._tool(pos)
         return z <= self.probe_surface(x, y)
 
-    def _findContact(self, a, b):
+    def _findContact(self, a, b, closed=True):
+        """The point between a and b where the probe closes (or opens)"""
         for _ in range(40):
             mid = [(x + y) / 2 for x, y in zip(a, b)]
-            if self._probeContact(mid):
+            if self._probeContact(mid) == closed:
                 b = mid
             else:
                 a = mid
         return b
 
     def _move(self, newPos, block):
-        self.toolpath.append((*self._physical(self.mpos), *self._physical(newPos),
+        self.toolpath.append((*self._tool(self.mpos), *self._tool(newPos),
                               block.motion if block.kind == 'move' else block.kind))
         if len(self.toolpath) > self.TOOLPATH_MAX:
             drop = self.TOOLPATH_MAX // 4
             del self.toolpath[:drop]
             self._toolpathBase += drop
+        self._zSlack = self._slackAt(newPos)
         self.mpos = list(newPos)
 
     def _completeBlock(self):
