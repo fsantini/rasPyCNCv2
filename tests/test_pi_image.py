@@ -178,7 +178,7 @@ def test_bundle_starts(tmp_path, screen):
     assert (root / "files" / "raspycnc-config").exists()
     # the program must run from the copy, with the settings
     code = """
-import sys
+import os, sys
 sys.argv = ['raspyCNC.py', '-d', '-f']
 import pycnc_config, raspyCNC
 from PySide6.QtCore import QTimer
@@ -188,13 +188,15 @@ InputHub.disableReaders = True
 assert pycnc_config.MAX_FEED == 1234 and raspyCNC.__file__.startswith(%r)
 old = QApplication.exec
 def run(*args):
+    assert os.environ['QT_QPA_NO_SIGNAL_HANDLER'] == '1'  # stopping the service must not look like a crash
     QTimer.singleShot(1500, lambda: [w.close() for w in QApplication.topLevelWidgets()])
     QTimer.singleShot(2500, QApplication.quit)
     return old()
 QApplication.exec = run
 raspyCNC.main()
 """ % str(root)
-    env = dict(os.environ, RASPYCNC_CONFIG=str(root / "config.json"), QT_QPA_PLATFORM="offscreen")
+    env = dict(os.environ, RASPYCNC_CONFIG=str(root / "config.json"), QT_QPA_PLATFORM="offscreen",
+               INVOCATION_ID="x")
     result = subprocess.run([sys.executable, "-c", code], cwd=root / "app", env=env, timeout=40,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     assert result.returncode == 0, result.stdout.decode()
